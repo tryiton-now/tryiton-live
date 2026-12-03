@@ -3,7 +3,7 @@
 All notable changes to `tryiton-live` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
-## [0.4.0] - Unreleased
+## [0.4.0] - 2026-12-03
 
 Vidu backup.
 
@@ -17,7 +17,7 @@ Vidu backup.
   `/vendor/aliyun-rtc-sdk-7.1.9.js` on the `apiBaseUrl` origin).
 - `LiveConnection` and `ViduConnection` types. `connection.token` is `null` on Vidu.
 
-## [0.3.0] - Unreleased
+## [0.3.0] - 2026-11-27
 
 iOS Safari fixes.
 
