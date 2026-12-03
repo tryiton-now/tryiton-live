@@ -1,13 +1,28 @@
 import { createLiveApi, DEFAULT_API_BASE_URL, type LiveApi } from "./api";
 import { TryItOnLiveError } from "./errors";
 import { showAiDisclosure } from "./disclosure";
-import { connectDecart, type MediaConnection, type MediaConnector } from "./media";
-import type { ConnectOptions, GarmentInput, LiveEndReason, LiveEndResult, LiveGarment, LiveSessionSummary, LiveStartResponse, LiveStatus } from "./types";
+import type { MediaConnection, MediaConnector } from "./media";
+import { connectProvider } from "./providers";
+import { VIDU_SDK_PATH } from "./vidu";
+import type {
+  ConnectOptions,
+  GarmentInput,
+  LiveConnection,
+  LiveEndReason,
+  LiveEndResult,
+  LiveGarment,
+  LiveSessionSummary,
+  LiveStartResponse,
+  LiveStatus,
+} from "./types";
 
 // Session engine: camera → WebRTC to the media provider → prepaid billing heartbeats every `secondsPerCredit`
 // seconds while media flows → end. The server is the source of truth for the balance: a heartbeat answering
 // { stop } ends the stream at once, and the stream never runs unbilled (two failed heartbeats end it).
 // Mirrors the TryItOn web app's engine (tryiton/frontend/hooks/useLiveSessionCore.js).
+// Vidu backup: a session started with providers ["decart", "vidu"] gets `connection.backup: "vidu"`. If Decart then
+// fails before the first frame, the same session switches to Vidu (POST .../failover) and connects again, unbilled
+// until Vidu's first frame.
 
 const MAX_HEARTBEAT_FAILURES = 2;
 const HEARTBEAT_RETRY_MS = 2000;
@@ -49,9 +64,22 @@ export const openCamera = async (): Promise<MediaStream> => {
 // iOS ends the camera while the page is hidden and doesn't restart it: a stream whose video track ended sends black.
 const hasLiveVideo = (stream: MediaStream | undefined) => stream?.getVideoTracks?.()[0]?.readyState === "live";
 
+// Decart streams with a token, Vidu with its RTC channel.
+const hasMediaCredentials = (c: LiveConnection | undefined) => !!(c?.provider === "vidu" ? c.vidu?.rtc?.token : c?.token);
+
 const assertStart = (start: LiveStartResponse) => {
-  if (!start?.session?.id || !start.clientSecret || !start.connection?.token)
+  if (!start?.session?.id || !start.clientSecret || !hasMediaCredentials(start.connection))
     throw new TypeError("connectLiveTryOn needs the full response of POST /api/v1/live/sessions (session, clientSecret, connection).");
+};
+
+// The Vidu engine script ships with TryItOn's site: the API's origin. A relative or bad base URL resolves against
+// the page, and failing that leaves it unset (connectVidu then fails with a clear message).
+const defaultViduSdkUrl = (apiBaseUrl: string): string | undefined => {
+  try {
+    return new URL(VIDU_SDK_PATH, new URL(apiBaseUrl, typeof location !== "undefined" ? location.href : undefined)).href;
+  } catch {
+    return undefined;
+  }
 };
 
 export class LiveTryOnSession {
@@ -64,6 +92,13 @@ export class LiveTryOnSession {
   private readonly deps: SessionDeps;
   private readonly startedAt: number;
   private readonly secondsPerCredit: number;
+  private connection: LiveConnection;
+  // The garment on screen, which a failover hands to Vidu.
+  private garmentId: string | null;
+  private input: GarmentInput | null = null;
+  private failedOver = false;
+  // Bumped when the session switches provider, so a garment switch in flight across it can be sent again.
+  private connectionVersion = 0;
   private camera: MediaStream | null = null;
   private ownsCamera = false;
   private media: MediaConnection | null = null;
@@ -100,6 +135,13 @@ export class LiveTryOnSession {
     this.secondsLeft = start.secondsLeft;
     this.secondsPerCredit = start.secondsPerCredit;
     this.startedAt = deps.now();
+    this.connection = start.connection;
+    this.garmentId = start.garment?.id || null;
+  }
+
+  /** Who streams it: "decart", or "vidu" (started on the backup, or switched to it). */
+  get provider(): string {
+    return this.connection.provider;
   }
 
   /**
@@ -112,9 +154,8 @@ export class LiveTryOnSession {
     if (this.opts.endWhenHidden !== false)
       this.deps.visibility?.addEventListener("visibilitychange", this.onVisibility);
 
-    let input: GarmentInput;
     try {
-      input = await this.firstGarmentInput();
+      this.input = await this.firstGarmentInput();
       // A camera whose video track already ended (iOS stops it while the page is hidden) would stream black: open a
       // fresh one instead, which this session then owns and stops.
       if (this.opts.camera && hasLiveVideo(this.opts.camera))
@@ -132,13 +173,21 @@ export class LiveTryOnSession {
     if (this.isEnded)
       throw new TryItOnLiveError("connect_failed", "The session ended before it connected.");
 
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve, reject) => this.connectMedia(resolve, reject));
+  }
+
+  // Connect this.connection's media; settles open()'s promise.
+  private connectMedia(resolve: (s: this) => void, reject: (e: Error) => void) {
+    const { provider, model, token, vidu } = this.connection;
+    try {
       this.media = this.deps.connectMedia({
-        provider: this.start.connection.provider,
-        model: this.start.connection.model,
-        token: this.start.connection.token,
+        provider,
+        model,
+        token,
+        ...(vidu && { vidu }),
+        viduSdkUrl: this.opts.viduSdkUrl || defaultViduSdkUrl(this.opts.apiBaseUrl || DEFAULT_API_BASE_URL),
         camera: this.camera as MediaStream,
-        input,
+        input: this.input as GarmentInput,
         ...(this.opts.connectTimeoutMs != null && { connectTimeoutMs: this.opts.connectTimeoutMs }),
         onRemoteStream: (stream) => this.opts.onStream?.(stream),
         // Serialized so the details survive log collectors that don't expand objects.
@@ -152,13 +201,61 @@ export class LiveTryOnSession {
         },
         onFailure: (error, { busy }) => {
           const wrapped = new TryItOnLiveError(busy ? "busy" : "connect_failed", busy ? "The live service is at capacity. Try again in a moment." : error.message);
+          if (!this.connected && this.canFailOver()) {
+            void this.failOver(wrapped, resolve, reject);
+            return;
+          }
           const wasConnected = this.connected;
           void this.finish("error", { error: wrapped });
           if (!wasConnected)
             reject(wrapped);
         },
       });
-    });
+    } catch (err) {
+      // A connector that can't even start (an unknown provider): end the session unbilled.
+      const error = new TryItOnLiveError("connect_failed", err instanceof Error ? err.message : String(err));
+      void this.finish("error", { error });
+      reject(error);
+    }
+  }
+
+  // Vidu's garment is set by the server: asking for the switch again is how it gets there. Best-effort.
+  private resendGarment(garmentId: string) {
+    if (!this.isEnded)
+      this.deps.api.switchGarment(garmentId).catch(() => {});
+  }
+
+  private canFailOver(): boolean {
+    return this.connection.backup === "vidu" && this.connection.provider !== "vidu" && !this.failedOver && !!this.garmentId && !this.isEnded;
+  }
+
+  // Decart failed before its first frame: switch this session to Vidu and connect again. Still "connecting".
+  private async failOver(decartError: TryItOnLiveError, resolve: (s: this) => void, reject: (e: Error) => void) {
+    this.failedOver = true;
+    this.media = null;
+    const garmentId = this.garmentId as string;
+    let connection: LiveConnection;
+    try {
+      connection = await this.deps.api.failover(garmentId);
+    } catch (err: any) {
+      // No backup after all: report Decart's failure, or the backup being full.
+      const error = err?.apiName === "LiveTryonBusy" ? new TryItOnLiveError("busy", "The live service is at capacity. Try again in a moment.") : decartError;
+      void this.finish("error", { error });
+      reject(error);
+      return;
+    }
+    if (this.isEnded) {
+      reject(new TryItOnLiveError("connect_failed", "The session ended before it connected."));
+      return;
+    }
+
+    this.connection = connection;
+    this.connectionVersion += 1;
+    // Switched to another garment while the failover was on its way: Vidu opened with the old one.
+    if (this.garmentId !== garmentId)
+      this.resendGarment(this.garmentId as string);
+    this.opts.onFailover?.({ from: "decart", to: connection.provider, error: decartError });
+    this.connectMedia(resolve, reject);
   }
 
   /**
@@ -168,7 +265,15 @@ export class LiveTryOnSession {
   async switchGarment(garmentId: string): Promise<LiveGarment> {
     if (this.isEnded)
       throw new TryItOnLiveError("connect_failed", "The session has ended.");
+    const version = this.connectionVersion;
     const garment = await this.deps.api.switchGarment(garmentId);
+    this.garmentId = garmentId;
+    // The session failed over while this was on its way: the server may have taken it for the old provider.
+    if (version !== this.connectionVersion)
+      this.resendGarment(garmentId);
+    if (garment.input)
+      this.input = garment.input;
+    // Vidu shows it from the server; Decart takes it over WebRTC.
     if (garment.input && !this.isEnded)
       this.media?.send(garment.input);
 
@@ -185,6 +290,7 @@ export class LiveTryOnSession {
       return this.start.garment.input;
     if (this.opts.garmentId) {
       const garment = await this.deps.api.switchGarment(this.opts.garmentId);
+      this.garmentId = this.opts.garmentId;
       if (garment.input)
         return garment.input;
     }
@@ -345,7 +451,7 @@ export function connectLiveTryOn(
     api:
       deps.api ||
       createLiveApi({ baseUrl: opts.apiBaseUrl || DEFAULT_API_BASE_URL, sessionId: start.session.id, secret: start.clientSecret }),
-    connectMedia: deps.connectMedia || connectDecart,
+    connectMedia: deps.connectMedia || connectProvider,
     getCamera: deps.getCamera || openCamera,
     pageEvents: deps.pageEvents !== undefined ? deps.pageEvents : typeof window !== "undefined" ? window : null,
     visibility: deps.visibility !== undefined ? deps.visibility : typeof document !== "undefined" ? document : null,

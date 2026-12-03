@@ -1,5 +1,5 @@
 import { TryItOnLiveError } from "./errors";
-import type { LiveGarment, LiveSessionSummary } from "./types";
+import type { LiveConnection, LiveGarment, LiveSessionSummary } from "./types";
 
 // Device-side calls to /api/v1/live/sessions/:id/*, authenticated by the session's client secret (never the
 // API key). Plain fetch, no credentials/cookies.
@@ -26,6 +26,8 @@ export interface LiveApi {
   /** `seq` = the 1-based tick being settled; a repeat (retry) is answered without a second charge. */
   heartbeat(connectMs: number | null, seq: number): Promise<HeartbeatResult>;
   switchGarment(garmentId: string): Promise<LiveGarment>;
+  /** Switch this session to the Vidu backup after Decart failed to connect. `garmentId`: the garment on screen. */
+  failover(garmentId: string): Promise<LiveConnection>;
   end(body: EndBody): Promise<LiveSessionSummary | null>;
   /** Fire-and-forget end for a dying page: a CORS-simple request (no preflight) with the secret in the URL. */
   endOnUnload(body: EndBody): void;
@@ -71,6 +73,7 @@ export function createLiveApi({
       return { stop, reason, secondsLeft, ticks, session };
     },
     switchGarment: async (garmentId) => (await post<{ garment: LiveGarment }>(`/garments/${encodeURIComponent(garmentId)}`, {})).garment,
+    failover: async (garmentId) => (await post<{ connection: LiveConnection }>("/failover", { garment_id: garmentId })).connection,
     end: async (body) => (await post<{ session: LiveSessionSummary }>("/end", body)).session || null,
     endOnUnload: (body) => {
       try {

@@ -31,6 +31,7 @@ const start = await post("/live/sessions", {
   garment_id: garment.id,
   end_user_id: shopper.id,                      // one stream per end user; a restart ends the old one
   allowed_origin: "https://shop.example.com",   // locks the media token to your site
+  providers: ["decart", "vidu"],                // optional: may start on the Vidu backup too (0.4+)
 });
 // → return `start` to the browser as-is
 ```
@@ -59,7 +60,8 @@ await live.end();
 ```
 
 If you don't pass `camera`, `connectLiveTryOn` opens the front camera itself. That's fine once permission has been
-granted. It resolves when the try-on video arrives. If none arrives within `connectTimeoutMs` (default 20 s), it
+granted. It resolves when the try-on video arrives. If none arrives within `connectTimeoutMs` (default 20 s; 30 s on
+Vidu), it
 rejects with a `TryItOnLiveError`. The session is then ended server-side, and a session that never streamed costs
 nothing.
 
@@ -73,6 +75,29 @@ nothing.
   `superseded`, …
 - If two heartbeats in a row fail, the stream ends with `heartbeat_failed`. It never runs unbilled.
 - Closing the tab ends the session with a keepalive request.
+
+### Backup provider (Vidu)
+
+TryItOn streams on Decart and falls back to Vidu:
+
+- **During connect**, when Decart fails for this shopper before the first frame (start response
+  `connection.backup: "vidu"`): the SDK switches the same session to Vidu and connects again. You don't do anything.
+  `onFailover` tells you, `live.provider` says which one streams. Billing still starts at the first try-on frame.
+- **At start**, during a Decart outage: the start response already points at Vidu. Only when your
+  server sends `providers: ["decart", "vidu"]` and a `garment_id`.
+
+Your server can send `providers: ["decart"]` to turn the backup off. Garment switches work the same on both.
+
+On Vidu the SDK loads Alibaba Cloud's RTC engine from `https://tryiton.now/vendor/` (the `apiBaseUrl` origin; set
+`viduSdkUrl` to host it yourself). If your page has a Content Security Policy, allow that script and Alibaba Cloud
+RTC's hosts. These are the ones it used in our tests:
+
+```
+script-src  https://tryiton.now
+connect-src https://tryiton.now https://*.aliyuncs.com wss://*.aliyuncs.com https://*.alicdn.com https://*.alivecdn.com https://time.akamai.com
+```
+
+The video itself goes over WebRTC, which CSP doesn't cover.
 
 ### AI disclosure
 

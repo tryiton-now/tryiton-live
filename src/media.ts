@@ -1,9 +1,10 @@
 import { createConsoleLogger, createDecartClient, models } from "@decartai/sdk";
-import type { GarmentInput } from "./types";
+import type { GarmentInput, ViduConnection } from "./types";
 
-// The only module that knows the media vendor (Decart Lucy VTON realtime). The device streams straight to
+// The media connection contract, and the Decart (Lucy VTON realtime) connector. The device streams straight to
 // Decart over WebRTC with the short-lived token our backend minted; nothing here touches TryItOn's servers.
-// Ported from the TryItOn web app / extension client (tryiton/frontend/lib/liveTryonClient.js).
+// Ported from the TryItOn web app / extension client (tryiton/frontend/lib/liveTryonClient.js). vidu.ts has the
+// Vidu backup's connector, providers.ts picks one.
 
 /** A running media connection. */
 export interface MediaConnection {
@@ -15,7 +16,12 @@ export interface MediaConnection {
 export interface MediaConnectOptions {
   provider: string;
   model: string;
-  token: string;
+  /** Decart's token; null on Vidu. */
+  token: string | null;
+  /** Vidu: the channel to join. */
+  vidu?: ViduConnection;
+  /** Vidu: where to load its video engine script from. */
+  viduSdkUrl?: string;
   camera: MediaStream;
   input: GarmentInput;
   onRemoteStream(stream: MediaStream): void;
@@ -133,7 +139,7 @@ export const connectDecart: MediaConnector = (opts) => {
   );
 
   const client = createDecartClient({
-    apiKeyProvider: () => opts.token,
+    apiKeyProvider: () => opts.token as string,
     telemetry: false,
     // Vendor-level logs only when the caller asked for diagnostics.
     ...(opts.log && { logger: createConsoleLogger("debug") }),

@@ -71,6 +71,7 @@
               attachStream($("video"), stream);
               log(`try-on video: ${stream.getTracks().map((t) => t.kind).join(", ")} after ${Math.round(performance.now() - t1)} ms`);
             },
+            onFailover: ({ to, error }) => log(`media failed (${error.message}): switched to the ${to} backup`),
             onStatusChange: (s) => ($("status").textContent = s),
             onSecondsLeft: (s) => ($("status").textContent = `live · ${s}s left`),
             onEnd: (r) => {
@@ -79,7 +80,7 @@
               camera?.getTracks().forEach((t) => t.stop());
             },
           });
-          log(`live: first edited frame ${Math.round(performance.now() - t1)} ms after connect (${Math.round(performance.now() - t0)} ms total)`);
+          log(`live on ${live.provider}: first edited frame ${Math.round(performance.now() - t1)} ms after connect (${Math.round(performance.now() - t0)} ms total)`);
           $("switch").disabled = $("stop").disabled = false;
         } catch (err) {
           camera?.getTracks().forEach((t) => t.stop());

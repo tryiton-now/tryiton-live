@@ -26,6 +26,28 @@ export interface LiveSessionSummary {
   endUserId: string | null;
 }
 
+/** What the device joins a Vidu stream with (Aliyun RTC). */
+export interface ViduConnection {
+  rtc: { token: string; userId: string };
+  /** The channel user that sends the edited video. */
+  renderUid: string;
+}
+
+/** Where the device streams: from the start response, or from a failover. */
+export interface LiveConnection {
+  provider: "decart" | "vidu" | (string & {});
+  model: string;
+  /** Decart's short-lived token; null on Vidu. */
+  token: string | null;
+  /** Vidu only. */
+  vidu?: ViduConnection;
+  /**
+   * "vidu" when this Decart session may switch to the Vidu backup if Decart fails to connect (the session was
+   * started with `providers: ["decart", "vidu"]`). The SDK does that on its own.
+   */
+  backup?: "vidu" | null;
+}
+
 /**
  * The body your server got back from `POST /api/v1/live/sessions`. Pass it to the browser as-is:
  * it carries only session-scoped credentials, never your API key.
@@ -33,7 +55,7 @@ export interface LiveSessionSummary {
 export interface LiveStartResponse {
   session: LiveSessionSummary;
   clientSecret: string;
-  connection: { provider: string; model: string; token: string };
+  connection: LiveConnection;
   secondsPerCredit: number;
   maxSeconds: number;
   secondsLeft: number;
@@ -76,6 +98,11 @@ export interface ConnectOptions {
   connectTimeoutMs?: number;
   /** Default `https://tryiton.now/api/v1`. */
   apiBaseUrl?: string;
+  /**
+   * Where the Vidu backup loads its video engine (Alibaba Cloud RTC) from. Default: `/vendor/aliyun-rtc-sdk-7.1.9.js`
+   * on the `apiBaseUrl` origin. Only loaded when a session streams on Vidu.
+   */
+  viduSdkUrl?: string;
   /** Garment to start with when the start response carries none. */
   garmentId?: string;
   /** The try-on video. Attach it to a `<video autoplay playsinline muted>`. */
@@ -92,6 +119,8 @@ export interface ConnectOptions {
    */
   endWhenHidden?: boolean;
   onStatusChange?: (status: LiveStatus) => void;
+  /** Decart failed to connect and the session switched to the Vidu backup (still connecting). */
+  onFailover?: (info: { from: string; to: string; error: Error }) => void;
   /** Seconds the stream may still run, updated every second while live and on every heartbeat. */
   onSecondsLeft?: (seconds: number) => void;
   /** Called once, whoever ended it. */

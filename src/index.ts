@@ -8,10 +8,12 @@ export type { LiveErrorCode } from "./errors";
 export type {
   ConnectOptions,
   GarmentInput,
+  LiveConnection,
   LiveEndReason,
   LiveEndResult,
   LiveGarment,
   LiveSessionSummary,
   LiveStartResponse,
   LiveStatus,
+  ViduConnection,
 } from "./types";

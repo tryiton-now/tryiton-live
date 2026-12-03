@@ -3,6 +3,20 @@
 All notable changes to `tryiton-live` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - Unreleased
+
+Vidu backup.
+
+### Added
+
+- Plays Vidu streams, TryItOn's backup when Decart fails. A Decart session whose start response has
+  `connection.backup: "vidu"` (the default) switches to Vidu on its own when Decart fails before the first frame
+  (same session, `POST /live/sessions/:id/failover`). With `providers: ["decart", "vidu"]` on your server's
+  `POST /api/v1/live/sessions`, a start response can also point at Vidu while Decart is down.
+- `onFailover` option, `live.provider`, and the `viduSdkUrl` option (where Vidu's RTC engine loads from; default
+  `/vendor/aliyun-rtc-sdk-7.1.9.js` on the `apiBaseUrl` origin).
+- `LiveConnection` and `ViduConnection` types. `connection.token` is `null` on Vidu.
+
 ## [0.3.0] - Unreleased
 
 iOS Safari fixes.
