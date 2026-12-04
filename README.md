@@ -3,6 +3,8 @@
 Browser SDK for **TryItOn live try-on**: the shopper sees themselves wearing a garment in real time through their
 webcam.
 
+[![Live virtual try-on: outfits swap on a moving shopper in real time](https://raw.githubusercontent.com/tryiton-now/tryiton-live/main/.github/assets/live-try-on.webp)](https://tryiton.now/virtual-fitting-room)
+
 ```bash
 npm install tryiton-live
 ```
