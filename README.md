@@ -67,7 +67,7 @@ nothing.
 
 ### Billing and ending
 
-- Billed per `secondsPerCredit` (2 s per credit by default) from the first try-on frame, not from connect. The SDK
+- Billed per `secondsPerCredit` (3 s per credit by default) from the first try-on frame, not from connect. The SDK
   sends the billing heartbeat for you, numbered (`seq`) so a retry is never charged twice. Ending charges the credit
   held at start, even when no video arrived; the API docs explain the
   [billing rules](https://docs.tryiton.now/docs/api-reference/live-tryon#billing).
