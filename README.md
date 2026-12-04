@@ -31,7 +31,7 @@ const start = await post("/live/sessions", {
   garment_id: garment.id,
   end_user_id: shopper.id,                      // one stream per end user; a restart ends the old one
   allowed_origin: "https://shop.example.com",   // locks the media token to your site
-  providers: ["decart", "vidu"],                // optional: may start on the Vidu backup too (0.4+)
+  providers: ["decart", "vidu"],                // optional: may start on the backup stream too (0.4+)
 });
 // → return `start` to the browser as-is
 ```
@@ -61,36 +61,35 @@ await live.end();
 
 If you don't pass `camera`, `connectLiveTryOn` opens the front camera itself. That's fine once permission has been
 granted. It resolves when the try-on video arrives. If none arrives within `connectTimeoutMs` (default 20 s; 30 s on
-Vidu), it
-rejects with a `TryItOnLiveError`. The session is then ended server-side, and a session that never streamed costs
-nothing.
+the backup stream), it rejects with a `TryItOnLiveError`. The session is then ended server-side, and a session that
+never streamed is normally refunded.
 
 ### Billing and ending
 
 - Billed per `secondsPerCredit` (2 s per credit by default) from the first try-on frame, not from connect. The SDK
-  sends the billing heartbeat for you, numbered (`seq`) so a retry is never charged twice. Ending charges the credit
-  held at start, even when no video arrived; the API docs explain the
-  [billing rules](https://docs.tryiton.now/docs/api-reference/live-tryon#billing).
+  sends the billing heartbeat for you, numbered (`seq`) so a retry is never charged twice. Ending charges the held
+  credit, so a partial tick rounds up. A stream that fails to connect gets it back (up to 5 a day). See the
+  [billing rules](https://docs.tryiton.now/docs/concepts/live-tryon-billing).
 - The server can end a stream at any heartbeat. `onEnd` gets the reason: `time_limit`, `out_of_credits`,
   `superseded`, …
 - If two heartbeats in a row fail, the stream ends with `heartbeat_failed`. It never runs unbilled.
 - Closing the tab ends the session with a keepalive request.
 
-### Backup provider (Vidu)
+### Backup stream
 
-TryItOn streams on Decart and falls back to Vidu:
+When the primary stream fails to connect:
 
-- **During connect**, when Decart fails for this shopper before the first frame (start response
-  `connection.backup: "vidu"`): the SDK switches the same session to Vidu and connects again. You don't do anything.
-  `onFailover` tells you, `live.provider` says which one streams. Billing still starts at the first try-on frame.
-- **At start**, during a Decart outage: the start response already points at Vidu. Only when your
+- **During connect**, before the first frame (the start response has a `connection.backup`): the SDK switches the
+  same session to the backup stream and connects again. You don't do anything. `onFailover` tells you. Billing
+  still starts at the first try-on frame.
+- **At start**, while the primary stream is down: the start response already points at the backup. Only when your
   server sends `providers: ["decart", "vidu"]` and a `garment_id`.
 
 Your server can send `providers: ["decart"]` to turn the backup off. Garment switches work the same on both.
 
-On Vidu the SDK loads Alibaba Cloud's RTC engine from `https://tryiton.now/vendor/` (the `apiBaseUrl` origin; set
-`viduSdkUrl` to host it yourself). If your page has a Content Security Policy, allow that script and Alibaba Cloud
-RTC's hosts. These are the ones it used in our tests:
+On the backup stream the SDK loads one script from `https://tryiton.now/vendor/` (the `apiBaseUrl` origin). If your
+page has a Content Security Policy, allow that script and the backup stream's hosts. These are the ones it used in
+our tests:
 
 ```
 script-src  https://tryiton.now
@@ -133,10 +132,10 @@ On Chromium, the media layer sends each outgoing video frame through a Web Worke
 `new URL("./frame-metadata-worker.js", import.meta.url)`.
 
 - **Vite, webpack 5, Next.js:** they emit the worker for you. Nothing to do.
-- **esbuild, Bun, or a plain `<script type="module">` copy of the bundle:** copy
-  `node_modules/@decartai/sdk/dist/realtime/browser/frame-metadata-worker.js` next to your bundle. Without it the
-  camera connects but no video is sent, and `connectLiveTryOn` rejects with `connect_failed` after `connectTimeoutMs`.
-  You aren't billed for that. `node node_modules/tryiton-live/scripts/copy-media-worker.mjs <outdir>` does the copy.
+- **esbuild, Bun, or a plain `<script type="module">` copy of the bundle:** copy the worker next to your bundle with
+  `node node_modules/tryiton-live/scripts/copy-media-worker.mjs <outdir>`. Without it the camera connects but no
+  video is sent, and `connectLiveTryOn` rejects with `connect_failed` after `connectTimeoutMs`. You aren't billed
+  for that.
 
 ### Errors
 
