@@ -3,6 +3,12 @@
 All notable changes to `tryiton-live` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.4.2] - 2026-12-04
+
+### Changed
+
+- No code changes. Shorter README with the live try-on diagram and links to the docs, a descriptive title, and richer npm description and keywords.
+
 ## [0.4.1] - 2026-12-04
 
 ### Changed

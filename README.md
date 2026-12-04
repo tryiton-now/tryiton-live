@@ -1,6 +1,6 @@
-# tryiton-live
+# tryiton-live: Live Webcam Virtual Try-On for the Browser
 
-Browser SDK for **TryItOn live try-on**: the shopper sees themselves wearing a garment in real time through their
+Browser SDK for **TryItOn live try-on**. The shopper sees themselves wearing a garment in real time through their
 webcam.
 
 [![Live virtual try-on: outfits swap on a moving shopper in real time](https://raw.githubusercontent.com/tryiton-now/tryiton-live/main/.github/assets/live-try-on.webp)](https://tryiton.now/virtual-fitting-room)
@@ -9,33 +9,30 @@ webcam.
 npm install tryiton-live
 ```
 
-## How it fits together
+## How it works
 
-```
-Your server ──(API key)──▶ POST /api/v1/live/garments   prepare garments ahead (cached per image)
-Your server ──(API key)──▶ POST /api/v1/live/sessions   → start response (session-scoped credentials only)
-     │  send the start response to the browser
-Browser ── tryiton-live ──▶ camera ⇄ WebRTC ⇄ media edge      video never passes through TryItOn's servers
-Browser ── tryiton-live ──▶ heartbeat / garment switch / end  authenticated by the session's client secret
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/tryiton-now/tryiton-live/main/.github/assets/live-architecture-dark.png">
+  <img width="760" alt="Live try-on architecture. Your server keeps the API key and uses it to prepare garments and start sessions on the TryItOn API. It passes the start response, which holds no API key, to the shopper's browser. In the browser, tryiton-live opens the camera and streams the video over WebRTC to the media network, which returns the try-on video. The browser sends heartbeats, garment switches, failover and end to the TryItOn API with the session secret." src="https://raw.githubusercontent.com/tryiton-now/tryiton-live/main/.github/assets/live-architecture-light.png">
+</picture>
 
-Your API key stays on your server. The browser only gets a short-lived media token and a secret for that one
-session.
+Your server keeps the API key. It prepares garments and starts sessions, with an
+[official SDK](https://docs.tryiton.now/docs/sdks) or plain HTTP. The browser gets only the start response: a
+short-lived media token and a secret for that one session. The video never passes through TryItOn's servers.
 
-## Server (any language)
+## Server
 
 ```js
-// Once per product, e.g. at catalog sync:
+// Once per product, for example at catalog sync:
 const { garment } = await post("/live/garments", { garment_image: "https://cdn.example.com/shirt.jpg" });
 
 // When a shopper opens live try-on:
 const start = await post("/live/sessions", {
   garment_id: garment.id,
-  end_user_id: shopper.id,                      // one stream per end user; a restart ends the old one
-  allowed_origin: "https://shop.example.com",   // locks the media token to your site
-  providers: ["decart", "vidu"],                // optional: may start on the backup stream too (0.4+)
+  end_user_id: shopper.id,                    // one stream per shopper; a new start ends the old one
+  allowed_origin: "https://shop.example.com", // locks the media token to your site
 });
-// → return `start` to the browser as-is
+// Return `start` to the browser as is.
 ```
 
 ## Browser
@@ -43,112 +40,60 @@ const start = await post("/live/sessions", {
 ```js
 import { attachStream, connectLiveTryOn, openCamera } from "tryiton-live";
 
-// 1. Camera first: a session holds a credit from the moment it starts, and the permission prompt can take a while.
+// Open the camera first. A session holds a credit from the moment it starts.
 const camera = await openCamera();
-
-// 2. Then ask your server to start the session.
 const start = await fetch("/my-api/live-session", { method: "POST" }).then((r) => r.json());
 
 const live = await connectLiveTryOn(start, {
   camera,
-  onStream: (stream) => attachStream(video, stream),  // plays it, iOS included (see below)
-  disclosure: videoContainer,                        // "AI-modified video" label while live (see below)
+  onStream: (stream) => attachStream(video, stream), // plays it, iOS included
+  disclosure: videoContainer,                       // "AI-modified video" label while live
   onSecondsLeft: (s) => (timer.textContent = `${s}s`),
   onEnd: ({ reason, session }) => console.log(reason, session?.creditsCharged),
 });
 
-await live.switchGarment(otherGarmentId);   // same stream, no reconnect
+await live.switchGarment(otherGarmentId); // same stream, no reconnect
 await live.end();
 ```
 
-If you don't pass `camera`, `connectLiveTryOn` opens the front camera itself. That's fine once permission has been
-granted. It resolves when the try-on video arrives. If none arrives within `connectTimeoutMs` (default 20 s; 30 s on
-the backup stream), it rejects with a `TryItOnLiveError`. The session is then ended server-side, and a session that
-never streamed is normally refunded.
+`connectLiveTryOn` resolves when the try-on video arrives. If none arrives within `connectTimeoutMs` (20 s by
+default), it rejects with a `TryItOnLiveError` and the session ends.
 
-### Billing and ending
+## Good to know
 
-- Billed per `secondsPerCredit` (3 s per credit by default) from the first try-on frame, not from connect. The SDK
-  sends the billing heartbeat for you, numbered (`seq`) so a retry is never charged twice. Ending charges the held
-  credit, so a partial tick rounds up. A stream that fails to connect gets it back (up to 5 a day). See the
-  [billing rules](https://docs.tryiton.now/docs/concepts/live-tryon-billing).
-- The server can end a stream at any heartbeat. `onEnd` gets the reason: `time_limit`, `out_of_credits`,
-  `superseded`, …
-- If two heartbeats in a row fail, the stream ends with `heartbeat_failed`. It never runs unbilled.
-- Closing the tab ends the session with a keepalive request.
+- **Billing.** 1 credit buys 3 seconds by default, counted from the first try-on frame. The SDK sends the billing
+  heartbeat for you. A stream that fails to connect gets its credit back, up to 5 a day.
+  [Billing rules](https://docs.tryiton.now/docs/concepts/live-tryon-billing).
+- **Backup stream.** If the primary stream fails before the first frame, the SDK moves the same session to the backup
+  and connects again. `onFailover` tells you. Your server can also opt in to starting on the backup.
+  [Backup stream](https://docs.tryiton.now/docs/api-reference/live-sessions#backup-stream).
+- **AI disclosure.** The EU AI Act (Art. 50) requires telling viewers the video is AI-modified. The `disclosure`
+  option shows a small label over the video while it plays. `showAiDisclosure()` places it anywhere.
+  [AI disclosure](https://docs.tryiton.now/docs/guides/live-tryon-quickstart#show-the-ai-disclosure).
+- **iOS Safari.** Play the stream with `attachStream`. The session ends when the page is hidden, so start a new one
+  when the shopper comes back. [iOS Safari](https://docs.tryiton.now/docs/guides/live-tryon-quickstart#ios-safari).
+- **Bundlers.** Vite, webpack 5 and Next.js need nothing. With esbuild, Bun or a plain script, copy the media worker
+  next to your bundle: `node node_modules/tryiton-live/scripts/copy-media-worker.mjs <outdir>`.
+  [Bundlers](https://docs.tryiton.now/docs/guides/live-tryon-quickstart#bundlers).
+- **Content Security Policy.** Allow the hosts listed in the
+  [quickstart](https://docs.tryiton.now/docs/guides/live-tryon-quickstart#content-security-policy).
 
-### Backup stream
+## Errors
 
-When the primary stream fails to connect:
-
-- **During connect**, before the first frame (the start response has a `connection.backup`): the SDK switches the
-  same session to the backup stream and connects again. You don't do anything. `onFailover` tells you. Billing
-  still starts at the first try-on frame.
-- **At start**, while the primary stream is down: the start response already points at the backup. Only when your
-  server sends `providers: ["decart", "vidu"]` and a `garment_id`.
-
-Your server can send `providers: ["decart"]` to turn the backup off. Garment switches work the same on both.
-
-On the backup stream the SDK loads one script from `https://tryiton.now/vendor/` (the `apiBaseUrl` origin). If your
-page has a Content Security Policy, allow that script and the backup stream's hosts. These are the ones it used in
-our tests:
-
-```
-script-src  https://tryiton.now
-connect-src https://tryiton.now https://*.aliyuncs.com wss://*.aliyuncs.com https://*.alicdn.com https://*.alivecdn.com https://time.akamai.com
-```
-
-The video itself goes over WebRTC, which CSP doesn't cover.
-
-### AI disclosure
-
-The try-on video shows a real person in AI-edited clothes. Under the EU AI Act (Art. 50) you have to tell viewers
-the video is AI-modified. Pass `disclosure` and the SDK shows a small frosted "AI-modified video" label over the
-element that holds your `<video>` while the try-on is live, and removes it when the session ends:
-
-```js
-connectLiveTryOn(start, {
-  onStream: (s) => attachStream(video, s),
-  disclosure: { container: videoContainer, label: "KI-veränderte Vorschau", position: "bottom-right" },
-});
-```
-
-`showAiDisclosure(container, { label, position, inset })` shows the same label anywhere in your UI and returns a
-function that removes it. If you show your own disclosure instead, keep it visible on the video while it plays.
-
-### iOS Safari
-
-- **Video:** show the stream with `attachStream(video, stream)`. It sets `muted` and `playsinline`, calls `play()`
-  (iOS ignores `autoplay` in Low Power Mode) and resumes playback when the page is shown again.
-- **Hidden page:** the session ends with reason `hidden` when the page is hidden. iOS pauses the camera and the stream
-  when the shopper switches apps, and `pagehide` doesn't fire then. Start a new session when they come back.
-  `endWhenHidden: false` turns this off.
-- **Camera:** if the `camera` you pass has an ended track (iOS stopped it in the background), the session opens a fresh
-  one. Call `openCamera()` again before each session to keep your own preview working.
-- **Start from a tap.** Camera access is unreliable in in-app browsers (Instagram, TikTok, Facebook): check
-  `navigator.mediaDevices?.getUserMedia` and suggest opening the page in Safari if it's missing.
-
-### Bundlers
-
-On Chromium, the media layer sends each outgoing video frame through a Web Worker. It loads that worker with
-`new URL("./frame-metadata-worker.js", import.meta.url)`.
-
-- **Vite, webpack 5, Next.js:** they emit the worker for you. Nothing to do.
-- **esbuild, Bun, or a plain `<script type="module">` copy of the bundle:** copy the worker next to your bundle with
-  `node node_modules/tryiton-live/scripts/copy-media-worker.mjs <outdir>`. Without it the camera connects but no
-  video is sent, and `connectLiveTryOn` rejects with `connect_failed` after `connectTimeoutMs`. You aren't billed
-  for that.
-
-### Errors
-
-`TryItOnLiveError.code`: `camera_denied`, `camera_unavailable`, `garment_required`, `busy`, `connect_failed`,
-`heartbeat_failed`, `http_error` (with `status` and the API's `apiName`).
+`TryItOnLiveError.code` is one of `camera_denied`, `camera_unavailable`, `garment_required`, `busy`,
+`connect_failed`, `heartbeat_failed` or `http_error` (with `status` and the API's `apiName`).
 
 ## Demo
 
 ```bash
 npm install && npm run build:demo
-TRYITON_API_KEY=... node examples/basic/server.mjs   # TRYITON_API_BASE to point at another environment
+TRYITON_API_KEY=... node examples/basic/server.mjs
 ```
 
-Then open http://localhost:5173. It needs a camera, and `localhost` counts as a secure context.
+Then open http://localhost:5173. It needs a camera.
+
+## Documentation
+
+- [Live try-on quickstart](https://docs.tryiton.now/docs/guides/live-tryon-quickstart)
+- [Live API reference](https://docs.tryiton.now/docs/api-reference/live-tryon)
+- [Camera and privacy](https://docs.tryiton.now/docs/guides/live-tryon-camera-privacy)
