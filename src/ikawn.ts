@@ -88,7 +88,12 @@ export const createIkawnConnector =
       unwatchEnd();
       abort.abort();
       // The SDK ends the iKawn session on disconnect; TryItOn's backend ends it again when our session closes.
-      Promise.resolve(live?.disconnect()).catch(() => {});
+      // Best-effort, and a throw here must not keep the failure from being reported.
+      try {
+        Promise.resolve(live?.disconnect()).catch(() => {});
+      } catch {
+        // Already disconnected.
+      }
       sentTrack?.stop();
     };
 

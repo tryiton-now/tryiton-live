@@ -19,7 +19,7 @@ const remoteTrack = () => {
 };
 
 // Fake iKawn SDK: the test drives the remote stream and sees what the connector asked for.
-const fakeSdk = () => {
+const fakeSdk = ({ disconnectThrows = false } = {}) => {
   const state = {
     loadedFrom: [] as string[],
     clientOpts: undefined as any,
@@ -37,7 +37,11 @@ const fakeSdk = () => {
           state.connectOpts = connectOpts;
           return {
             set: async (input) => void state.sent.push(input),
-            disconnect: () => void state.disconnected++,
+            disconnect: () => {
+              state.disconnected++;
+              if (disconnectThrows)
+                throw new Error("already disconnected");
+            },
           };
         },
       };
@@ -144,6 +148,17 @@ describe("the iKawn connector", () => {
     expect(calls.connected).toBe(0);
     expect(calls.failures).toEqual([{ message: "No video from the live service. Please try again.", busy: false }]);
     expect(state.disconnected).toBe(1);
+  });
+
+  it("still reports the failure when the provider's disconnect throws", async () => {
+    const { state, load } = fakeSdk({ disconnectThrows: true });
+    const { calls } = open(load, { connectTimeoutMs: 5000 });
+    await vi.waitFor(() => expect(state.connectOpts).toBeDefined());
+
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(state.disconnected).toBe(1);
+    expect(calls.failures).toHaveLength(1);
   });
 
   it("an ended remote track is a failure, busy when the provider said so", async () => {

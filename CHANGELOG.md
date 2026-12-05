@@ -25,7 +25,7 @@ New backup stream. 0.4 keeps working, but only 0.5 gets the new backup.
 ### Removed
 
 - The old primary stream and its dependency. The package has no runtime dependencies now.
-- `scripts/copy-media-worker.mjs`. No bundler needs a worker file any more.
+- `scripts/copy-media-worker.mjs`. No bundler needs a worker file any more, so drop the build step that ran it.
 
 ## [0.4.2] - 2026-12-04
 

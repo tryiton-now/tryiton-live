@@ -222,8 +222,13 @@ export class LiveTryOnSession {
         },
       });
     } catch (err) {
-      // A connector that can't even start (an unknown provider): end the session unbilled.
+      // A connector that can't even start (an unknown provider): ask for the other stream, else end the session
+      // unbilled.
       const error = new TryItOnLiveError("connect_failed", err instanceof Error ? err.message : String(err));
+      if (!this.connected && this.canFailOver()) {
+        void this.failOver(error, resolve, reject);
+        return;
+      }
       void this.finish("error", { error });
       reject(error);
     }
