@@ -1,6 +1,6 @@
 import { onVideoFlowing, type MediaConnector } from "./media";
 
-// The Vidu S2 connector (TryItOn's live backup when Decart is failing). Media goes over Alibaba Cloud RTC: the
+// The Vidu S2 connector (TryItOn's primary live stream). Media goes over Alibaba Cloud RTC: the
 // device publishes its own camera track into Vidu's channel and plays the render user's edited video. TryItOn's
 // backend holds Vidu's control socket (garment switches, hangup), so this side only does media.
 // Ported from the TryItOn web app's client (tryiton/frontend/lib/viduLiveClient.js).

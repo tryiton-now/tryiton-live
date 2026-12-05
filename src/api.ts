@@ -26,8 +26,11 @@ export interface LiveApi {
   /** `seq` = the 1-based tick being settled; a repeat (retry) is answered without a second charge. */
   heartbeat(connectMs: number | null, seq: number): Promise<HeartbeatResult>;
   switchGarment(garmentId: string): Promise<LiveGarment>;
-  /** Switch this session to the Vidu backup after Decart failed to connect. `garmentId`: the garment on screen. */
-  failover(garmentId: string): Promise<LiveConnection>;
+  /**
+   * Switch this session to the other provider after its stream failed to connect. `garmentId`: the garment on screen;
+   * `providers`: the providers this device plays.
+   */
+  failover(garmentId: string, providers: readonly string[]): Promise<LiveConnection>;
   end(body: EndBody): Promise<LiveSessionSummary | null>;
   /** Fire-and-forget end for a dying page: a CORS-simple request (no preflight) with the secret in the URL. */
   endOnUnload(body: EndBody): void;
@@ -73,7 +76,8 @@ export function createLiveApi({
       return { stop, reason, secondsLeft, ticks, session };
     },
     switchGarment: async (garmentId) => (await post<{ garment: LiveGarment }>(`/garments/${encodeURIComponent(garmentId)}`, {})).garment,
-    failover: async (garmentId) => (await post<{ connection: LiveConnection }>("/failover", { garment_id: garmentId })).connection,
+    failover: async (garmentId, providers) =>
+      (await post<{ connection: LiveConnection }>("/failover", { garment_id: garmentId, providers })).connection,
     end: async (body) => (await post<{ session: LiveSessionSummary }>("/end", body)).session || null,
     endOnUnload: (body) => {
       try {

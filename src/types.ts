@@ -33,19 +33,27 @@ export interface ViduConnection {
   renderUid: string;
 }
 
+/** What the device joins an iKawn stream with: the session TryItOn's backend created (scoped, no account key). */
+export interface IkawnConnection {
+  session: Record<string, unknown>;
+}
+
 /** Where the device streams: from the start response, or from a failover. */
 export interface LiveConnection {
-  provider: "decart" | "vidu" | (string & {});
+  /** "vidu": the primary stream. "ikawn": the backup stream. */
+  provider: "vidu" | "ikawn" | (string & {});
   model: string;
-  /** Decart's short-lived token; null on Vidu. */
+  /** Always null now. Kept for code written against 0.4. */
   token: string | null;
-  /** Vidu only. */
+  /** On the primary stream only. */
   vidu?: ViduConnection;
+  /** On the backup stream only. */
+  ikawn?: IkawnConnection;
   /**
-   * "vidu" when this Decart session may switch to the Vidu backup if Decart fails to connect (the session was
-   * started with `providers: ["decart", "vidu"]`). The SDK does that on its own.
+   * "ikawn" when the server already knows this session may switch to the backup if the primary stream fails to
+   * connect. The SDK asks for the switch either way (sending the providers it plays); the server decides.
    */
-  backup?: "vidu" | null;
+  backup?: "ikawn" | null;
 }
 
 /**
@@ -94,15 +102,20 @@ export interface ConnectOptions {
    * front camera at 1280×720, 30 fps here (and stops it when the session ends).
    */
   camera?: MediaStream;
-  /** Give up (unbilled) if no try-on video arrives within this many ms. Default 20000. */
+  /** Give up (unbilled) if no try-on video arrives within this many ms. Default: 30000 on the primary stream, 45000 on the backup. */
   connectTimeoutMs?: number;
   /** Default `https://tryiton.now/api/v1`. */
   apiBaseUrl?: string;
   /**
-   * Where the Vidu backup loads its video engine (Alibaba Cloud RTC) from. Default: `/vendor/aliyun-rtc-sdk-7.1.9.js`
-   * on the `apiBaseUrl` origin. Only loaded when a session streams on Vidu.
+   * Where the primary stream loads its video engine from. Default: `/vendor/aliyun-rtc-sdk-7.1.9.js` on the
+   * `apiBaseUrl` origin. Only loaded when a session streams on it.
    */
   viduSdkUrl?: string;
+  /**
+   * Where the backup stream loads its player from (an ES module). Default: its provider's hosted build. Only loaded
+   * when a session streams on the backup.
+   */
+  ikawnSdkUrl?: string;
   /** Garment to start with when the start response carries none. */
   garmentId?: string;
   /** The try-on video. Attach it to a `<video autoplay playsinline muted>`. */
@@ -119,7 +132,7 @@ export interface ConnectOptions {
    */
   endWhenHidden?: boolean;
   onStatusChange?: (status: LiveStatus) => void;
-  /** Decart failed to connect and the session switched to the Vidu backup (still connecting). */
+  /** The stream failed to connect and the session switched to the other provider (still connecting). */
   onFailover?: (info: { from: string; to: string; error: Error }) => void;
   /** Seconds the stream may still run, updated every second while live and on every heartbeat. */
   onSecondsLeft?: (seconds: number) => void;

@@ -17,8 +17,8 @@ npm install tryiton-live
 </picture>
 
 Your server keeps the API key. It prepares garments and starts sessions, with an
-[official SDK](https://docs.tryiton.now/docs/sdks) or plain HTTP. The browser gets only the start response: a
-short-lived media token and a secret for that one session. The video never passes through TryItOn's servers.
+[official SDK](https://docs.tryiton.now/docs/sdks) or plain HTTP. The browser gets only the start response: the
+connection for one stream and a secret for that one session. The video never passes through TryItOn's servers.
 
 ## Server
 
@@ -56,8 +56,8 @@ await live.switchGarment(otherGarmentId); // same stream, no reconnect
 await live.end();
 ```
 
-`connectLiveTryOn` resolves when the try-on video arrives. If none arrives within `connectTimeoutMs` (20 s by
-default), it rejects with a `TryItOnLiveError` and the session ends.
+`connectLiveTryOn` resolves when the try-on video arrives. If none arrives within `connectTimeoutMs` (30 s on the
+primary stream and 45 s on the backup by default), it rejects with a `TryItOnLiveError` and the session ends.
 
 ## Good to know
 
@@ -72,11 +72,10 @@ default), it rejects with a `TryItOnLiveError` and the session ends.
   [AI disclosure](https://docs.tryiton.now/docs/guides/live-tryon-quickstart#show-the-ai-disclosure).
 - **iOS Safari.** Play the stream with `attachStream`. The session ends when the page is hidden, so start a new one
   when the shopper comes back. [iOS Safari](https://docs.tryiton.now/docs/guides/live-tryon-quickstart#ios-safari).
-- **Bundlers.** Vite, webpack 5 and Next.js need nothing. With esbuild, Bun or a plain script, copy the media worker
-  next to your bundle: `node node_modules/tryiton-live/scripts/copy-media-worker.mjs <outdir>`.
-  [Bundlers](https://docs.tryiton.now/docs/guides/live-tryon-quickstart#bundlers).
-- **Content Security Policy.** Allow the hosts listed in the
-  [quickstart](https://docs.tryiton.now/docs/guides/live-tryon-quickstart#content-security-policy).
+- **Bundlers.** Nothing to set up. There are no worker files to copy. Each stream's player loads at run time from
+  its own host, so your bundle stays small.
+- **Content Security Policy.** Both streams load a player script and open WebRTC connections. Allow the hosts
+  listed in the [quickstart](https://docs.tryiton.now/docs/guides/live-tryon-quickstart#content-security-policy).
 
 ## Errors
 

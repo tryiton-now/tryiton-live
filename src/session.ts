@@ -2,7 +2,7 @@ import { createLiveApi, DEFAULT_API_BASE_URL, type LiveApi } from "./api";
 import { TryItOnLiveError } from "./errors";
 import { showAiDisclosure } from "./disclosure";
 import type { MediaConnection, MediaConnector } from "./media";
-import { connectProvider } from "./providers";
+import { connectProvider, LIVE_PROVIDERS } from "./providers";
 import { VIDU_SDK_PATH } from "./vidu";
 import type {
   ConnectOptions,
@@ -20,9 +20,9 @@ import type {
 // seconds while media flows → end. The server is the source of truth for the balance: a heartbeat answering
 // { stop } ends the stream at once, and the stream never runs unbilled (two failed heartbeats end it).
 // Mirrors the TryItOn web app's engine (tryiton/frontend/hooks/useLiveSessionCore.js).
-// Vidu backup: a session started with providers ["decart", "vidu"] gets `connection.backup: "vidu"`. If Decart then
-// fails before the first frame, the same session switches to Vidu (POST .../failover) and connects again, unbilled
-// until Vidu's first frame.
+// Backup stream: if the stream fails before its first frame, the same session switches to the other provider
+// (POST .../failover with the providers this SDK plays; the server decides) and connects again, unbilled until the
+// new stream's first frame. Once per session.
 
 const MAX_HEARTBEAT_FAILURES = 2;
 const HEARTBEAT_RETRY_MS = 2000;
@@ -64,8 +64,16 @@ export const openCamera = async (): Promise<MediaStream> => {
 // iOS ends the camera while the page is hidden and doesn't restart it: a stream whose video track ended sends black.
 const hasLiveVideo = (stream: MediaStream | undefined) => stream?.getVideoTracks?.()[0]?.readyState === "live";
 
-// Decart streams with a token, Vidu with its RTC channel.
-const hasMediaCredentials = (c: LiveConnection | undefined) => !!(c?.provider === "vidu" ? c.vidu?.rtc?.token : c?.token);
+// Vidu streams with its RTC channel, iKawn with the session our backend created. A provider this version doesn't
+// know passes: its connector then fails and the session ends unbilled.
+const hasMediaCredentials = (c: LiveConnection | undefined) => {
+  if (c?.provider === "vidu")
+    return !!c.vidu?.rtc?.token;
+  if (c?.provider === "ikawn")
+    return !!c.ikawn?.session;
+
+  return !!c?.provider;
+};
 
 const assertStart = (start: LiveStartResponse) => {
   if (!start?.session?.id || !start.clientSecret || !hasMediaCredentials(start.connection))
@@ -93,7 +101,7 @@ export class LiveTryOnSession {
   private readonly startedAt: number;
   private readonly secondsPerCredit: number;
   private connection: LiveConnection;
-  // The garment on screen, which a failover hands to Vidu.
+  // The garment on screen, which a failover hands to the other provider.
   private garmentId: string | null;
   private input: GarmentInput | null = null;
   private failedOver = false;
@@ -139,7 +147,7 @@ export class LiveTryOnSession {
     this.garmentId = start.garment?.id || null;
   }
 
-  /** Who streams it: "decart", or "vidu" (started on the backup, or switched to it). */
+  /** Who streams it: "vidu" (the primary stream), or "ikawn" (the backup: started on it, or switched to it). */
   get provider(): string {
     return this.connection.provider;
   }
@@ -178,14 +186,16 @@ export class LiveTryOnSession {
 
   // Connect this.connection's media; settles open()'s promise.
   private connectMedia(resolve: (s: this) => void, reject: (e: Error) => void) {
-    const { provider, model, token, vidu } = this.connection;
+    const { provider, model, token, vidu, ikawn } = this.connection;
     try {
       this.media = this.deps.connectMedia({
         provider,
         model,
         token,
         ...(vidu && { vidu }),
+        ...(ikawn && { ikawn }),
         viduSdkUrl: this.opts.viduSdkUrl || defaultViduSdkUrl(this.opts.apiBaseUrl || DEFAULT_API_BASE_URL),
+        ...(this.opts.ikawnSdkUrl && { ikawnSdkUrl: this.opts.ikawnSdkUrl }),
         camera: this.camera as MediaStream,
         input: this.input as GarmentInput,
         ...(this.opts.connectTimeoutMs != null && { connectTimeoutMs: this.opts.connectTimeoutMs }),
@@ -225,21 +235,24 @@ export class LiveTryOnSession {
       this.deps.api.switchGarment(garmentId).catch(() => {});
   }
 
+  // Asked even without `connection.backup`: a server that started the session for an older client still switches it
+  // when this device says it plays the backup.
   private canFailOver(): boolean {
-    return this.connection.backup === "vidu" && this.connection.provider !== "vidu" && !this.failedOver && !!this.garmentId && !this.isEnded;
+    return !this.failedOver && !!this.garmentId && !this.isEnded;
   }
 
-  // Decart failed before its first frame: switch this session to Vidu and connect again. Still "connecting".
-  private async failOver(decartError: TryItOnLiveError, resolve: (s: this) => void, reject: (e: Error) => void) {
+  // The stream failed before its first frame: switch this session to the other provider and connect again. Still
+  // "connecting".
+  private async failOver(streamError: TryItOnLiveError, resolve: (s: this) => void, reject: (e: Error) => void) {
     this.failedOver = true;
     this.media = null;
     const garmentId = this.garmentId as string;
     let connection: LiveConnection;
     try {
-      connection = await this.deps.api.failover(garmentId);
+      connection = await this.deps.api.failover(garmentId, LIVE_PROVIDERS);
     } catch (err: any) {
-      // No backup after all: report Decart's failure, or the backup being full.
-      const error = err?.apiName === "LiveTryonBusy" ? new TryItOnLiveError("busy", "The live service is at capacity. Try again in a moment.") : decartError;
+      // No backup after all: report the stream's failure, or the backup being full.
+      const error = err?.apiName === "LiveTryonBusy" ? new TryItOnLiveError("busy", "The live service is at capacity. Try again in a moment.") : streamError;
       void this.finish("error", { error });
       reject(error);
       return;
@@ -249,12 +262,13 @@ export class LiveTryOnSession {
       return;
     }
 
+    const from = this.connection.provider;
     this.connection = connection;
     this.connectionVersion += 1;
-    // Switched to another garment while the failover was on its way: Vidu opened with the old one.
+    // Switched to another garment while the failover was on its way: the new stream opened with the old one.
     if (this.garmentId !== garmentId)
       this.resendGarment(this.garmentId as string);
-    this.opts.onFailover?.({ from: "decart", to: connection.provider, error: decartError });
+    this.opts.onFailover?.({ from, to: connection.provider, error: streamError });
     this.connectMedia(resolve, reject);
   }
 
@@ -273,7 +287,7 @@ export class LiveTryOnSession {
       this.resendGarment(garmentId);
     if (garment.input)
       this.input = garment.input;
-    // Vidu shows it from the server; Decart takes it over WebRTC.
+    // Vidu shows it from the server; iKawn takes it through its SDK.
     if (garment.input && !this.isEnded)
       this.media?.send(garment.input);
 

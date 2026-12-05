@@ -20,5 +20,4 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      # The demo bundle must ship the media worker next to it (see README "Bundlers").
-      - run: npm run build:demo && test -f examples/basic/vendor/frame-metadata-worker.js
+      - run: npm run build:demo && test -f examples/basic/vendor/tryiton-live.js

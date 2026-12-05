@@ -61,8 +61,8 @@ createServer(async (req, res) => {
       const r = await tryiton("POST", "/live/sessions", {
         garment_id: garmentId,
         end_user_id: "demo-visitor",
-        // This client (tryiton-live 0.4+) plays Vidu, so the session may start on the backup while Decart is down.
-        providers: ["decart", "vidu"],
+        // What this client (tryiton-live 0.5+, its LIVE_PROVIDERS) plays: the primary stream, then the backup.
+        providers: ["vidu", "ikawn"],
         // Optional cap for testing (LIVE_MAX_SECONDS=20); the account's default otherwise.
         ...(process.env.LIVE_MAX_SECONDS && { max_seconds: Number(process.env.LIVE_MAX_SECONDS) }),
         // Locks the media token to this page's origin (LOCK_ORIGIN=false to skip, for debugging).

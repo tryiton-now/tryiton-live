@@ -56,7 +56,7 @@ describe("connectLiveTryOn({ disclosure })", () => {
   const start: LiveStartResponse = {
     session: { id: "s1", status: "active", endReason: null, seconds: 0, creditsCharged: 0, endUserId: null },
     clientSecret: "secret-1",
-    connection: { provider: "decart", model: "lucy-vton-latest", token: "tok" },
+    connection: { provider: "vidu", model: "vidu-s2-editing", token: null, vidu: { rtc: { token: "rtc", userId: "u1" }, renderUid: "r1" } },
     secondsPerCredit: 2,
     maxSeconds: 180,
     secondsLeft: 20,

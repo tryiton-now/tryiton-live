@@ -1,6 +1,6 @@
 {
   "name": "tryiton-live",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Live webcam virtual try-on for the browser. Shoppers see clothes on themselves in real time. TypeScript SDK for the TryItOn API.",
   "keywords": [
     "tryiton",
@@ -41,18 +41,14 @@
   "files": [
     "dist",
     "src",
-    "scripts",
     "README.md"
   ],
   "scripts": {
     "build": "tsup src/index.ts --format esm --dts --clean --platform browser",
-    "build:demo": "esbuild src/index.ts --bundle --format=esm --platform=browser --minify --outfile=examples/basic/vendor/tryiton-live.js && node scripts/copy-media-worker.mjs examples/basic/vendor",
+    "build:demo": "esbuild src/index.ts --bundle --format=esm --platform=browser --minify --outfile=examples/basic/vendor/tryiton-live.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "prepublishOnly": "npm run typecheck && npm test && npm run build"
-  },
-  "dependencies": {
-    "@decartai/sdk": "0.2.8"
   },
   "devDependencies": {
     "tsup": "^8.0.0",
