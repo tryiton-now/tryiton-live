@@ -1,21 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-// Fake Decart realtime client: the test drives connection states and the remote stream.
-let connectOpts: any;
-vi.mock("@decartai/sdk", () => ({
-  createConsoleLogger: () => ({}),
-  models: { realtime: (name: string) => ({ name }) },
-  createDecartClient: () => ({
-    realtime: {
-      connect: async (_camera: unknown, opts: unknown) => {
-        connectOpts = opts;
-        return { on: () => {}, set: async () => {}, disconnect: () => {} };
-      },
-    },
-  }),
-}));
-
-const { connectDecart } = await import("../src/media");
+import { describe, expect, it, vi } from "vitest";
+import { isBusy, onVideoFlowing } from "../src/media";
 
 // A remote video track that is `muted` until its first frame arrives, like a browser's.
 const mutedTrack = () => {
@@ -23,6 +7,7 @@ const mutedTrack = () => {
   return {
     kind: "video",
     muted: true,
+    listeners,
     addEventListener: (_t: string, fn: () => void) => listeners.add(fn),
     removeEventListener: (_t: string, fn: () => void) => listeners.delete(fn),
     firstFrame() {
@@ -32,120 +17,52 @@ const mutedTrack = () => {
   };
 };
 
-const stream = (kinds: string[], video: any = null) =>
-  ({
-    getTracks: () => kinds.map((kind) => ({ kind })),
-    getVideoTracks: () => (video ? [video] : kinds.filter((k) => k === "video").map((kind) => ({ kind }))),
-  }) as unknown as MediaStream;
+describe("onVideoFlowing", () => {
+  it("calls back at once for a track that already carries media", () => {
+    const onFlowing = vi.fn();
+    onVideoFlowing({ kind: "video", muted: false } as unknown as MediaStreamTrack, onFlowing);
 
-const open = (extra = {}) => {
-  const calls = { connected: 0, failures: [] as string[] };
-  connectDecart({
-    provider: "decart",
-    model: "lucy-vton-latest",
-    token: "tok",
-    camera: {} as MediaStream,
-    input: { prompt: "p", enhancePrompt: true, referenceImage: "data:image/jpeg;base64,AA" },
-    onRemoteStream: () => {},
-    onConnected: () => calls.connected++,
-    onFailure: (e) => calls.failures.push(e.message),
-    ...extra,
-  });
-  return calls;
-};
-
-beforeEach(() => {
-  connectOpts = undefined;
-  vi.useFakeTimers();
-});
-afterEach(() => vi.useRealTimers());
-
-describe("connectDecart", () => {
-  it("does not report connected (start billing) on the provider's 'connected' alone", async () => {
-    const calls = open();
-    await vi.waitFor(() => expect(connectOpts).toBeDefined());
-
-    connectOpts.onConnectionChange("connected");
-
-    expect(calls.connected).toBe(0);
+    expect(onFlowing).toHaveBeenCalledTimes(1);
   });
 
-  it("reports connected once both the session and an edited video track are there, in either order", async () => {
-    const a = open();
-    await vi.waitFor(() => expect(connectOpts).toBeDefined());
-    connectOpts.onConnectionChange("connected");
-    connectOpts.onRemoteStream(stream(["video"]));
-    expect(a.connected).toBe(1);
-
-    connectOpts = undefined;
-    const b = open();
-    await vi.waitFor(() => expect(connectOpts).toBeDefined());
-    connectOpts.onRemoteStream(stream(["video"]));
-    connectOpts.onConnectionChange("generating");
-    connectOpts.onConnectionChange("connected");
-    expect(b.connected).toBe(1);
-  });
-
-  it("waits for the first frame of a track that arrives empty before reporting connected", async () => {
-    const calls = open();
-    await vi.waitFor(() => expect(connectOpts).toBeDefined());
+  it("waits for the first frame of a track that arrives empty, and calls back once", () => {
     const track = mutedTrack();
-
-    connectOpts.onConnectionChange("connected");
-    connectOpts.onRemoteStream(stream(["video"], track));
-    expect(calls.connected).toBe(0);
+    const onFlowing = vi.fn();
+    onVideoFlowing(track as unknown as MediaStreamTrack, onFlowing);
+    expect(onFlowing).not.toHaveBeenCalled();
 
     track.firstFrame();
-    expect(calls.connected).toBe(1);
+    track.firstFrame();
+
+    expect(onFlowing).toHaveBeenCalledTimes(1);
+    expect(track.listeners.size).toBe(0);
   });
 
-  it("a re-dial before the first frame ignores the dead attempt's track", async () => {
-    const calls = open();
-    await vi.waitFor(() => expect(connectOpts).toBeDefined());
-    const dead = mutedTrack();
+  it("a cancelled wait never calls back", () => {
+    const track = mutedTrack();
+    const onFlowing = vi.fn();
+    const cancel = onVideoFlowing(track as unknown as MediaStreamTrack, onFlowing);
 
-    connectOpts.onConnectionChange("connected");
-    connectOpts.onRemoteStream(stream(["video"], dead));
-    connectOpts.onConnectionChange("reconnecting");
-    dead.firstFrame();
-    expect(calls.connected).toBe(0);
+    cancel();
+    track.firstFrame();
 
-    const fresh = mutedTrack();
-    connectOpts.onRemoteStream(stream(["video"], fresh));
-    connectOpts.onConnectionChange("connected");
-    fresh.firstFrame();
-    expect(calls.connected).toBe(1);
+    expect(onFlowing).not.toHaveBeenCalled();
   });
 
-  it("ignores an audio-only remote stream", async () => {
-    const calls = open();
-    await vi.waitFor(() => expect(connectOpts).toBeDefined());
+  it("ignores a missing track", () => {
+    const onFlowing = vi.fn();
+    onVideoFlowing(undefined, onFlowing);
 
-    connectOpts.onConnectionChange("connected");
-    connectOpts.onRemoteStream(stream(["audio"]));
-
-    expect(calls.connected).toBe(0);
+    expect(onFlowing).not.toHaveBeenCalled();
   });
+});
 
-  it("fails when no try-on video arrives in time", async () => {
-    const calls = open({ connectTimeoutMs: 5000 });
-    await vi.waitFor(() => expect(connectOpts).toBeDefined());
-    connectOpts.onConnectionChange("connected");
-
-    await vi.advanceTimersByTimeAsync(5000);
-
-    expect(calls.connected).toBe(0);
-    expect(calls.failures).toEqual(["No video from the live service. Please try again."]);
-  });
-
-  it("does not time out a session that went live", async () => {
-    const calls = open({ connectTimeoutMs: 5000 });
-    await vi.waitFor(() => expect(connectOpts).toBeDefined());
-    connectOpts.onConnectionChange("connected");
-    connectOpts.onRemoteStream(stream(["video"]));
-
-    await vi.advanceTimersByTimeAsync(60000);
-
-    expect(calls.failures).toEqual([]);
+describe("isBusy", () => {
+  it("spots a provider's concurrent-session limit", () => {
+    expect(isBusy("Session limit reached")).toBe(true);
+    expect(isBusy("Too many live sessions")).toBe(true);
+    expect(isBusy("HTTP 429")).toBe(true);
+    expect(isBusy("Live connection closed")).toBe(false);
+    expect(isBusy(null)).toBe(false);
   });
 });

@@ -3,6 +3,30 @@
 All notable changes to `tryiton-live` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-05
+
+New backup stream. 0.4 keeps working, but only 0.5 gets the new backup.
+
+### Changed
+
+- The primary stream is now `"vidu"`, and the backup is a new stream, `"ikawn"`. A session that fails before its first
+  frame moves to the other stream on its own, in either direction (same session, `POST /live/sessions/:id/failover`
+  with the streams this SDK plays). `onFailover` reports `from` and `to`.
+- `connectTimeoutMs` defaults to 30 s on the primary stream and 45 s on the backup (it was 20 s).
+- `connection.token` is always `null`.
+
+### Added
+
+- `LIVE_PROVIDERS`: the streams this version plays, in order. Send it as `providers` on your server's
+  `POST /api/v1/live/sessions`.
+- `IkawnConnection` type and `connection.ikawn`. The `ikawnSdkUrl` option sets where the backup stream's player loads
+  from (default: its host's stable build, loaded at run time).
+
+### Removed
+
+- The old primary stream and its dependency. The package has no runtime dependencies now.
+- `scripts/copy-media-worker.mjs`. No bundler needs a worker file any more.
+
 ## [0.4.2] - 2026-12-04
 
 ### Changed
@@ -24,7 +48,7 @@ Backup stream.
 - Plays the backup stream (`"vidu"`), TryItOn's fallback when the primary stream fails. A session whose start
   response has `connection.backup: "vidu"` (the default) switches to the backup on its own when the primary stream
   fails before the first frame (same session, `POST /live/sessions/:id/failover`). With
-  `providers: ["decart", "vidu"]` on your server's `POST /api/v1/live/sessions`, a start response can also point at
+  both streams in `providers` on your server's `POST /api/v1/live/sessions`, a start response can also point at
   the backup while the primary stream is down.
 - `onFailover` option, `live.provider`, and the `viduSdkUrl` option (where the backup stream's RTC engine loads from; default
   `/vendor/aliyun-rtc-sdk-7.1.9.js` on the `apiBaseUrl` origin).

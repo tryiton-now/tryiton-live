@@ -7,10 +7,19 @@ import type { LiveStartResponse } from "../src/types";
 
 const INPUT = { prompt: "a blue shirt", enhancePrompt: true, referenceImage: "data:image/jpeg;base64,AA" };
 
+const VIDU_CONNECTION = {
+  provider: "vidu",
+  model: "vidu-s2-editing",
+  token: null,
+  backup: "ikawn",
+  vidu: { rtc: { token: "rtc", userId: "u1" }, renderUid: "r1" },
+} as const;
+const IKAWN_CONNECTION = { provider: "ikawn", model: "ikawn-mirror", token: null, ikawn: { session: { sessionId: "ik1" } } } as const;
+
 const startResponse = (extra: Partial<LiveStartResponse> = {}): LiveStartResponse => ({
   session: { id: "s1", status: "active", endReason: null, seconds: 0, creditsCharged: 0, endUserId: null },
   clientSecret: "secret-1",
-  connection: { provider: "decart", model: "lucy-vton-latest", token: "tok" },
+  connection: VIDU_CONNECTION,
   secondsPerCredit: 2,
   maxSeconds: 180,
   secondsLeft: 20,
@@ -30,8 +39,6 @@ const connectMedia = (opts: MediaConnectOptions) => {
   return { send: (i: unknown) => m.sent.push(i), close: () => (m.closed = true) };
 };
 
-const VIDU_CONNECTION = { provider: "vidu", model: "vidu-s2-editing", token: null, vidu: { rtc: { token: "rtc", userId: "u1" }, renderUid: "r1" } };
-
 const fakeApi = (overrides: Partial<LiveApi> = {}) => {
   const calls = { heartbeat: 0, end: [] as unknown[], unload: [] as unknown[] };
   const api: LiveApi = {
@@ -45,7 +52,7 @@ const fakeApi = (overrides: Partial<LiveApi> = {}) => {
       return { id: "s1", status: "ended" as const, endReason: (body as any).reason, seconds: 4, creditsCharged: 2, endUserId: null };
     }),
     endOnUnload: vi.fn((body) => void calls.unload.push(body)),
-    failover: vi.fn(async () => VIDU_CONNECTION),
+    failover: vi.fn(async () => IKAWN_CONNECTION),
     ...overrides,
   };
   return { api, calls };
@@ -70,7 +77,7 @@ describe("connectLiveTryOn", () => {
     const pending = connect(api, { onStatusChange: (s: string) => statuses.push(s) });
     await vi.waitFor(() => expect(media).toBeDefined());
     expect(media.opts.input).toEqual(INPUT);
-    expect(media.opts.token).toBe("tok");
+    expect(media.opts.vidu).toEqual(VIDU_CONNECTION.vidu);
 
     media.opts.onConnected();
     const live = await pending;
@@ -175,8 +182,9 @@ describe("connectLiveTryOn", () => {
     expect(a.session?.creditsCharged).toBe(2);
   });
 
-  it("a connect failure rejects and ends the session as never streamed", async () => {
-    const { api, calls } = fakeApi();
+  it("a connect failure with no backup rejects and ends the session as never streamed", async () => {
+    const refused = Object.assign(new Error("No backup"), { apiName: "LiveFailoverRefused" });
+    const { api, calls } = fakeApi({ failover: vi.fn(async () => Promise.reject(refused)) });
     const pending = connect(api);
     await vi.waitFor(() => expect(media).toBeDefined());
 
@@ -228,46 +236,45 @@ describe("connectLiveTryOn", () => {
   });
 });
 
-describe("the Vidu backup", () => {
-  const withBackup = (extra: Partial<LiveStartResponse> = {}) =>
-    startResponse({ connection: { provider: "decart", model: "lucy-vton-latest", token: "tok", backup: "vidu" }, ...extra });
-  const decartFails = () => medias[0].opts.onFailure(new Error("Live connection closed"), { busy: false });
+describe("the backup stream", () => {
+  const withBackup = (extra: Partial<LiveStartResponse> = {}) => startResponse(extra);
+  const primaryFails = () => medias[0].opts.onFailure(new Error("Live connection closed"), { busy: false });
 
-  it("switches the same session to Vidu when Decart fails to connect, unbilled until Vidu's first frame", async () => {
+  it("switches the same session to the backup when the primary fails to connect, unbilled until its first frame", async () => {
     const { api, calls } = fakeApi();
     const onFailover = vi.fn();
     const statuses: string[] = [];
     const pending = connect(api, { onFailover, onStatusChange: (st: string) => statuses.push(st) }, withBackup());
     await vi.waitFor(() => expect(media).toBeDefined());
 
-    decartFails();
+    primaryFails();
     await vi.waitFor(() => expect(medias).toHaveLength(2));
 
-    expect(api.failover).toHaveBeenCalledWith("g1");
-    expect(medias[1].opts).toMatchObject({ provider: "vidu", token: null, vidu: VIDU_CONNECTION.vidu, input: INPUT });
-    expect(onFailover).toHaveBeenCalledWith(expect.objectContaining({ from: "decart", to: "vidu" }));
+    expect(api.failover).toHaveBeenCalledWith("g1", ["vidu", "ikawn"]);
+    expect(medias[1].opts).toMatchObject({ provider: "ikawn", token: null, ikawn: IKAWN_CONNECTION.ikawn, input: INPUT });
+    expect(onFailover).toHaveBeenCalledWith(expect.objectContaining({ from: "vidu", to: "ikawn" }));
     expect(calls.end).toHaveLength(0);
     expect(statuses).toEqual([]);
 
     medias[1].opts.onConnected();
     const live = await pending;
-    expect(live.provider).toBe("vidu");
+    expect(live.provider).toBe("ikawn");
     expect(live.status).toBe("live");
     await vi.advanceTimersByTimeAsync(2000);
     expect(calls.heartbeat).toBe(1);
   });
 
-  it("hands Vidu the garment switched to while Decart was connecting", async () => {
+  it("hands the backup the garment switched to while the primary was connecting", async () => {
     const { api } = fakeApi();
     const session = new LiveTryOnSession(withBackup(), {}, { api, connectMedia, getCamera: async () => camera(), pageEvents: null, now: () => Date.now() });
     const pending = session.open();
     await vi.waitFor(() => expect(media).toBeDefined());
 
     await session.switchGarment("g2");
-    decartFails();
+    primaryFails();
     await vi.waitFor(() => expect(medias).toHaveLength(2));
 
-    expect(api.failover).toHaveBeenCalledWith("g2");
+    expect(api.failover).toHaveBeenCalledWith("g2", ["vidu", "ikawn"]);
     expect(medias[1].opts.input.prompt).toBe("g2");
     medias[1].opts.onConnected();
     await pending;
@@ -287,9 +294,9 @@ describe("the Vidu backup", () => {
     await vi.waitFor(() => expect(media).toBeDefined());
 
     const switching = session.switchGarment("g2"); // the server answers after the failover
-    decartFails();
+    primaryFails();
     await vi.waitFor(() => expect(medias).toHaveLength(2));
-    expect(api.failover).toHaveBeenCalledWith("g1");
+    expect(api.failover).toHaveBeenCalledWith("g1", ["vidu", "ikawn"]);
     finishSwitch!();
     await switching;
 
@@ -298,11 +305,11 @@ describe("the Vidu backup", () => {
     await pending;
   });
 
-  it("fails over only once: a failing Vidu ends the session as never streamed", async () => {
+  it("fails over only once: a failing backup ends the session as never streamed", async () => {
     const { api, calls } = fakeApi();
     const pending = connect(api, {}, withBackup());
     await vi.waitFor(() => expect(media).toBeDefined());
-    decartFails();
+    primaryFails();
     await vi.waitFor(() => expect(medias).toHaveLength(2));
 
     medias[1].opts.onFailure(new Error("No video from the live service. Please try again."), { busy: false });
@@ -312,13 +319,13 @@ describe("the Vidu backup", () => {
     expect(calls.end[0]).toMatchObject({ reason: "error", connected: false });
   });
 
-  it("a refused failover reports Decart's failure", async () => {
+  it("a refused failover reports the primary's failure", async () => {
     const refused = Object.assign(new Error("Too late"), { apiName: "LiveFailoverRefused" });
     const { api, calls } = fakeApi({ failover: vi.fn(async () => Promise.reject(refused)) });
     const pending = connect(api, {}, withBackup());
     await vi.waitFor(() => expect(media).toBeDefined());
 
-    decartFails();
+    primaryFails();
 
     await expect(pending).rejects.toMatchObject({ code: "connect_failed", message: "Live connection closed" });
     expect(calls.end[0]).toMatchObject({ reason: "error", connected: false });
@@ -330,19 +337,21 @@ describe("the Vidu backup", () => {
     const pending = connect(api, {}, withBackup());
     await vi.waitFor(() => expect(media).toBeDefined());
 
-    decartFails();
+    primaryFails();
 
     await expect(pending).rejects.toMatchObject({ code: "busy" });
   });
 
-  it("without a backup in the start response, a Decart failure just ends the session", async () => {
+  it("an ended session doesn't fail over", async () => {
     const { api } = fakeApi();
-    const pending = connect(api);
+    const session = new LiveTryOnSession(withBackup(), {}, { api, connectMedia, getCamera: async () => camera(), pageEvents: null, now: () => Date.now() });
+    const pending = session.open().catch((err) => err);
     await vi.waitFor(() => expect(media).toBeDefined());
 
-    decartFails();
+    await session.end();
+    primaryFails();
 
-    await expect(pending).rejects.toMatchObject({ code: "connect_failed" });
+    await pending;
     expect(api.failover).not.toHaveBeenCalled();
   });
 
@@ -353,7 +362,7 @@ describe("the Vidu backup", () => {
     medias[0].opts.onConnected();
     const live = await pending;
 
-    decartFails();
+    primaryFails();
 
     expect(api.failover).not.toHaveBeenCalled();
     expect(live.status).toBe("ended");
