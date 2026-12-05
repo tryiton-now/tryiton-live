@@ -73,6 +73,18 @@ const open = (load: (url: string) => Promise<IkawnSdk>, extra: Partial<MediaConn
 
 const remoteStream = (track: unknown) => ({ getTracks: () => [track], getVideoTracks: () => [track] }) as unknown as MediaStream;
 
+// Node 18 has no global File (browsers and Node 20+ do). Set once: afterEach unstubs vi.stubGlobal's.
+if (typeof File === "undefined")
+  (globalThis as { File?: unknown }).File = class extends Blob {
+    constructor(
+      bits: BlobPart[],
+      public name: string,
+      opts?: BlobPropertyBag,
+    ) {
+      super(bits, opts);
+    }
+  };
+
 beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal(
