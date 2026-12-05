@@ -240,6 +240,26 @@ describe("the backup stream", () => {
   const withBackup = (extra: Partial<LiveStartResponse> = {}) => startResponse(extra);
   const primaryFails = () => medias[0].opts.onFailure(new Error("Live connection closed"), { busy: false });
 
+  it("asks for the other stream when this version can't play the one the server picked", async () => {
+    const { api, calls } = fakeApi();
+    let first = true;
+    const picky = (opts: MediaConnectOptions) => {
+      if (first) {
+        first = false;
+        throw new Error("Unsupported live provider: newstream");
+      }
+      return connectMedia(opts);
+    };
+    const pending = connectLiveTryOn(withBackup(), {}, { api, connectMedia: picky, getCamera: async () => camera(), pageEvents: null, now: () => Date.now() });
+    await vi.waitFor(() => expect(media).toBeDefined());
+
+    expect(api.failover).toHaveBeenCalledWith("g1", ["vidu", "ikawn"]);
+    expect(media!.opts.provider).toBe("ikawn");
+    expect(calls.end).toHaveLength(0);
+    media!.opts.onConnected();
+    expect((await pending).provider).toBe("ikawn");
+  });
+
   it("switches the same session to the backup when the primary fails to connect, unbilled until its first frame", async () => {
     const { api, calls } = fakeApi();
     const onFailover = vi.fn();
