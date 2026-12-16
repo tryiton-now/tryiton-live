@@ -1,5 +1,5 @@
 import { isBusy, isEditInput, onVideoFlowing, type MediaConnector } from "./media";
-import type { StreamInput } from "./types";
+import type { IkawnConnection, StreamInput } from "./types";
 
 // The iKawn Mirror connector (TryItOn's live backup stream). TryItOn's backend creates the iKawn session with its own
 // account key and hands it over in `connection.ikawn.session`; iKawn's hosted SDK takes it from there: media over its
@@ -160,7 +160,7 @@ export const createIkawnConnector =
     };
 
     (async () => {
-      const session = opts.ikawn?.session;
+      const session = (opts.stream as IkawnConnection | undefined)?.session || opts.ikawn?.session;
       if (!session)
         throw new Error("The live connection is missing its backup session.");
       if (!sentTrack)

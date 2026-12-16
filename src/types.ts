@@ -58,20 +58,23 @@ export interface IkawnConnection {
 
 /** Where the device streams: from the start response, or from a failover. */
 export interface LiveConnection {
-  /** "vidu": the primary stream. "ikawn": the backup stream. */
-  provider: "vidu" | "ikawn" | (string & {});
+  /** "primary" or "backup": the stream the session uses. (The older response shape names it after its engine.) */
+  provider: "primary" | "backup" | (string & {});
   model: string;
   /** Always null now. Kept for code written against 0.4. */
   token: string | null;
-  /** On the primary stream only. */
-  vidu?: ViduConnection;
-  /** On the backup stream only. */
-  ikawn?: IkawnConnection;
+  /** What the device joins. Opaque: it comes from your server's start response, pass it on unchanged. */
+  stream?: ViduConnection | IkawnConnection | Record<string, unknown>;
   /**
-   * "ikawn" when the server already knows this session may switch to the backup if the primary stream fails to
-   * connect. The SDK asks for the switch either way (sending the providers it plays); the server decides.
-   * "vidu" was the previous value; accepted so the `tryiton` server SDK's start response type-checks here unchanged.
+   * "backup" when the server already knows this session may switch to the backup if the primary stream fails to
+   * connect. The SDK asks for the switch either way (sending the streams it plays); the server decides.
    */
+  failover?: "backup" | null;
+  /** @deprecated The response shape of integrations that sent no `providers` or older codes. Read as `stream`. */
+  vidu?: ViduConnection;
+  /** @deprecated The response shape of integrations that sent no `providers` or older codes. Read as `stream`. */
+  ikawn?: IkawnConnection;
+  /** @deprecated The response shape of integrations that sent no `providers` or older codes. Read as `failover`. */
   backup?: "ikawn" | "vidu" | null;
 }
 
@@ -131,11 +134,15 @@ export interface ConnectOptions {
    * Where the primary stream loads its video engine from. Default: `/vendor/aliyun-rtc-sdk-7.1.9.js` on the
    * `apiBaseUrl` origin. Only loaded when a session streams on it.
    */
-  viduSdkUrl?: string;
+  primarySdkUrl?: string;
   /**
    * Where the backup stream loads its player from (an ES module). Default: its provider's hosted build. Only loaded
    * when a session streams on the backup.
    */
+  backupSdkUrl?: string;
+  /** @deprecated Use `primarySdkUrl`. */
+  viduSdkUrl?: string;
+  /** @deprecated Use `backupSdkUrl`. */
   ikawnSdkUrl?: string;
   /** Garment to start with when the start response carries none. */
   garmentId?: string;

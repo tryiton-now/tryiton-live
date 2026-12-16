@@ -3,7 +3,7 @@
 All notable changes to `tryiton-live` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
-## [0.7.0] - Unreleased
+## [0.7.0] - 2026-12-16
 
 ### Added
 
@@ -17,6 +17,20 @@ All notable changes to `tryiton-live` are documented here. The format follows
 - Demo: `examples/basic/kiosk.html`, a full-screen kiosk with auto-restart.
 
 Without `autoRestart`, nothing changes.
+
+### Changed
+
+- The streams are named `"primary"` and `"backup"`. `LIVE_PROVIDERS` is now `["primary", "backup"]`: send it as
+  `providers` from your server (the SDK sends it on a failover too). With it the start response answers
+  `connection.stream` (what the device joins) and `connection.failover`. `session.provider` and `onFailover` report
+  `"primary"` or `"backup"`. The `model` in `connection` is now an id such as `"stream-primary"`.
+- `primarySdkUrl` and `backupSdkUrl` replace `viduSdkUrl` and `ikawnSdkUrl`, which still work.
+
+### Deprecated
+
+- The older response shape (`connection.vidu`, `connection.ikawn`, `connection.backup`, and the older codes in
+  `provider`). The SDK still reads it, so a server that sends no `providers` or the older codes keeps working. Upgrade
+  your server SDK's `providers` to `["primary", "backup"]` when you move to this version.
 
 ## [0.6.1] - 2026-12-16
 
