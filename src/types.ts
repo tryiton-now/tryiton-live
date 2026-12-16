@@ -1,4 +1,5 @@
 import type { AiDisclosureOptions } from "./disclosure";
+import type { LiveTryOnSession } from "./session";
 
 /** What the stream needs for one garment (from the start response or a switch). */
 export interface GarmentInput {
@@ -156,8 +157,52 @@ export interface ConnectOptions {
   onFailover?: (info: { from: string; to: string; error: Error }) => void;
   /** Seconds the stream may still run, updated every second while live and on every heartbeat. */
   onSecondsLeft?: (seconds: number) => void;
-  /** Called once, whoever ended it. */
+  /** Called once, whoever ended it. With `autoRestart`, once per session. */
   onEnd?: (result: LiveEndResult) => void;
   /** Log media connection states and provider errors to the console (`[tryiton-live]`). */
   debug?: boolean;
+  /**
+   * Start a new session when one ends with a failure, for screens nobody watches (kiosks, mirrors). Off by default.
+   * Only your server can start a session, so `getStart` asks it for a new start response.
+   */
+  autoRestart?: AutoRestartOptions;
+}
+
+/** Auto-restart: why the last session ended and when the next one starts. */
+export interface LiveRestartInfo {
+  /** Restarts since the last session that streamed for 30 s or more, this one included. */
+  attempt: number;
+  /** Wait before asking `getStart`. */
+  delayMs: number;
+  reason: LiveEndReason;
+  error: Error | null;
+}
+
+/** Auto-restart stopped after `maxAttempts` failures in a row. */
+export interface LiveGiveUpInfo {
+  attempts: number;
+  reason: LiveEndReason;
+  error: Error | null;
+}
+
+export interface AutoRestartOptions {
+  /**
+   * Start a new session: ask your server, which calls `POST /api/v1/live/sessions` with its API key, and resolve with
+   * the start response, as you would pass it to `connectLiveTryOn`. A rejection counts as a failed attempt.
+   */
+  getStart: () => Promise<LiveStartResponse>;
+  /** Failed attempts in a row before giving up. Default 5. A session that streams for 30 s or more resets the count. */
+  maxAttempts?: number;
+  /** Wait before the first attempt, doubled after each failed one. Default 2000. */
+  initialDelayMs?: number;
+  /** Longest wait between attempts. Default 60000. */
+  maxDelayMs?: number;
+  /** Abort to stop for good: ends the current session (reason `user`) and cancels a pending restart. */
+  signal?: AbortSignal;
+  /** A session ended with a failure. A new one starts after `delayMs`. */
+  onRestarting?: (info: LiveRestartInfo) => void;
+  /** The new session is live. Use it from now on (`switchGarment`, `end`): the old one has ended. */
+  onRestarted?: (live: LiveTryOnSession, info: { attempt: number }) => void;
+  /** No more restarts: `maxAttempts` failed in a row. Show a fallback, or try again later with `connectLiveTryOn`. */
+  onGiveUp?: (info: LiveGiveUpInfo) => void;
 }

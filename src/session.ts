@@ -1,8 +1,10 @@
 import { createLiveApi, DEFAULT_API_BASE_URL, type LiveApi } from "./api";
+import { hasLiveVideo } from "./camera";
 import { TryItOnLiveError } from "./errors";
 import { showAiDisclosure } from "./disclosure";
 import type { MediaConnection, MediaConnector } from "./media";
 import { connectProvider, LIVE_PROVIDERS } from "./providers";
+import { connectWithAutoRestart } from "./restart";
 import { VIDU_SDK_PATH } from "./vidu";
 import type {
   ConnectOptions,
@@ -64,9 +66,6 @@ export const openCamera = async (): Promise<MediaStream> => {
     throw new TryItOnLiveError(denied ? "camera_denied" : "camera_unavailable", err?.message || "Couldn't open the camera.");
   }
 };
-
-// iOS ends the camera while the page is hidden and doesn't restart it: a stream whose video track ended sends black.
-const hasLiveVideo = (stream: MediaStream | undefined) => stream?.getVideoTracks?.()[0]?.readyState === "live";
 
 // Vidu streams with its RTC channel, iKawn with the session our backend created. A provider this version doesn't
 // know passes: its connector then fails and the session ends unbilled.
@@ -498,6 +497,9 @@ export class LiveTryOnSession {
  *   const live = await connectLiveTryOn(start, { onStream: (s) => (video.srcObject = s), onEnd: console.log });
  *   await live.switchGarment(otherGarmentId);
  *   await live.end();
+ *
+ * With `autoRestart`, a session that ends with a failure is followed by a new one from `autoRestart.getStart`
+ * (see `AutoRestartOptions`). The first connect still resolves or rejects as above.
  */
 export function connectLiveTryOn(
   start: LiveStartResponse,
@@ -505,16 +507,26 @@ export function connectLiveTryOn(
   deps: Partial<SessionDeps> = {},
 ): Promise<LiveTryOnSession> {
   assertStart(start);
-  const session = new LiveTryOnSession(start, opts, {
-    api:
-      deps.api ||
-      createLiveApi({ baseUrl: opts.apiBaseUrl || DEFAULT_API_BASE_URL, sessionId: start.session.id, secret: start.clientSecret }),
-    connectMedia: deps.connectMedia || connectProvider,
-    getCamera: deps.getCamera || openCamera,
-    pageEvents: deps.pageEvents !== undefined ? deps.pageEvents : typeof window !== "undefined" ? window : null,
-    visibility: deps.visibility !== undefined ? deps.visibility : typeof document !== "undefined" ? document : null,
-    now: deps.now || (() => Date.now()),
-  });
+  if (opts.autoRestart)
+    return connectWithAutoRestart(start, opts, {
+      // Each session talks to the API with its own id and secret.
+      createSession: (next, nextOpts, getCamera) => new LiveTryOnSession(next, nextOpts, resolveDeps(next, nextOpts, { ...deps, getCamera })),
+      getCamera: deps.getCamera || openCamera,
+      now: deps.now || (() => Date.now()),
+    });
+
+  const session = new LiveTryOnSession(start, opts, resolveDeps(start, opts, deps));
 
   return session.open();
 }
+
+const resolveDeps = (start: LiveStartResponse, opts: ConnectOptions, deps: Partial<SessionDeps>): SessionDeps => ({
+  api:
+    deps.api ||
+    createLiveApi({ baseUrl: opts.apiBaseUrl || DEFAULT_API_BASE_URL, sessionId: start.session.id, secret: start.clientSecret }),
+  connectMedia: deps.connectMedia || connectProvider,
+  getCamera: deps.getCamera || openCamera,
+  pageEvents: deps.pageEvents !== undefined ? deps.pageEvents : typeof window !== "undefined" ? window : null,
+  visibility: deps.visibility !== undefined ? deps.visibility : typeof document !== "undefined" ? document : null,
+  now: deps.now || (() => Date.now()),
+});

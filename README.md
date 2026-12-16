@@ -73,6 +73,34 @@ Each prompt replaces the last one, at most one every 2 seconds. A refused prompt
 `apiName: "PromptBlocked"`, and the stream keeps its last prompt.
 [Realtime Editing Quickstart](https://docs.tryiton.now/docs/guides/realtime-editing-quickstart).
 
+### Unattended screens (auto-restart)
+
+A kiosk or store mirror has nobody to press "start" again. With `autoRestart`, a session that ends with a failure
+is followed by a new one. Only your server can start a session, so `getStart` asks it for a new start response:
+
+```js
+const stop = new AbortController();
+
+let live = await connectLiveTryOn(start, {
+  camera,
+  onStream: (stream) => attachStream(video, stream),
+  autoRestart: {
+    getStart: () => fetch("/my-api/live-session", { method: "POST" }).then((r) => r.json()),
+    signal: stop.signal, // stop.abort() ends the session and stops restarting
+    onRestarting: ({ attempt, delayMs, reason }) => console.log(reason, attempt, delayMs),
+    onRestarted: (next) => (live = next), // a new session: use it from now on
+    onGiveUp: () => showOutOfOrder(),
+  },
+});
+```
+
+It restarts after an `error` or `stale` end: the stream broke or never connected, or heartbeats stopped getting
+through. It never restarts after your app ends the session, after `time_limit`, `out_of_credits`, `budget` or
+`superseded`, or after a camera or garment error. It waits 2 s before the first attempt and doubles the wait up to
+`maxDelayMs` (60 s). After `maxAttempts` (5) failures in a row it gives up. A session that streams for 30 s resets
+the count. The camera stays open between sessions. A failed first connect still rejects, and a restart follows.
+[Kiosk guide](https://docs.tryiton.now/docs/guides/live-tryon-kiosk).
+
 ## Good to know
 
 - **Billing.** 1 credit buys 5 seconds by default, counted from the first try-on frame. The SDK sends the billing
@@ -103,7 +131,8 @@ npm install && npm run build:demo
 TRYITON_API_KEY=... node examples/basic/server.mjs
 ```
 
-Then open http://localhost:5173. It needs a camera.
+Then open http://localhost:5173. It needs a camera. For the auto-restart kiosk, open
+http://localhost:5173/kiosk.html?garment= followed by a garment image URL.
 
 ## Documentation
 

@@ -7,6 +7,7 @@ export type { AttachStreamOptions } from "./video";
 export type { AiDisclosureOptions, AiDisclosurePosition } from "./disclosure";
 export type { LiveErrorCode } from "./errors";
 export type {
+  AutoRestartOptions,
   ConnectOptions,
   EditInput,
   GarmentInput,
@@ -15,6 +16,8 @@ export type {
   LiveEndReason,
   LiveEndResult,
   LiveGarment,
+  LiveGiveUpInfo,
+  LiveRestartInfo,
   LiveSessionSummary,
   LiveStartResponse,
   LiveStatus,

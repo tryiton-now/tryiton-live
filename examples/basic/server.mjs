@@ -3,6 +3,7 @@
 //
 //   TRYITON_API_KEY=... node examples/basic/server.mjs
 //   open http://localhost:5173
+//   open http://localhost:5173/kiosk.html?garment=https://…/product.jpg   (unattended screen with auto-restart)
 //
 // TRYITON_API_BASE defaults to production (https://tryiton.now/api/v1).
 import { createServer } from "node:http";
@@ -74,11 +75,11 @@ createServer(async (req, res) => {
     if (req.method === "GET") {
       const pathname = req.url.split("?")[0];
       const path = pathname === "/" ? "/index.html" : pathname;
-      if (!/^\/(index\.html|vendor\/(tryiton-live|frame-metadata-worker)\.js)$/.test(path))
+      if (!/^\/(index\.html|kiosk\.html|vendor\/(tryiton-live|frame-metadata-worker)\.js)$/.test(path))
         return send(res, 404, { ok: false });
       const body = await readFile(join(ROOT, path));
       res.writeHead(200, { "Content-Type": TYPES[extname(path)] || "application/octet-stream" });
-      return res.end(path === "/index.html" ? body.toString().replace("__API_BASE__", API_BASE) : body);
+      return res.end(extname(path) === ".html" ? body.toString().replace("__API_BASE__", API_BASE) : body);
     }
 
     send(res, 404, { ok: false });
