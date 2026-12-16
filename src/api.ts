@@ -1,5 +1,5 @@
 import { TryItOnLiveError } from "./errors";
-import type { LiveConnection, LiveGarment, LiveSessionSummary } from "./types";
+import type { EditInput, LiveConnection, LiveGarment, LiveSessionSummary } from "./types";
 
 // Device-side calls to /api/v1/live/sessions/:id/*, authenticated by the session's client secret (never the
 // API key). Plain fetch, no credentials/cookies.
@@ -31,6 +31,10 @@ export interface LiveApi {
    * `providers`: the providers this device plays.
    */
   failover(garmentId: string, providers: readonly string[]): Promise<LiveConnection>;
+  /** A realtime editing session's failover: the server reopens the stream on its latest prompt. */
+  failoverEdit(providers: readonly string[]): Promise<{ connection: LiveConnection; edit: EditInput }>;
+  /** Replace a realtime editing session's prompt. `images`: up to 2 reference ids, named as <Image1>, <Image2>. */
+  setPrompt(prompt: string, images?: readonly string[]): Promise<EditInput>;
   end(body: EndBody): Promise<LiveSessionSummary | null>;
   /** Fire-and-forget end for a dying page: a CORS-simple request (no preflight) with the secret in the URL. */
   endOnUnload(body: EndBody): void;
@@ -78,6 +82,11 @@ export function createLiveApi({
     switchGarment: async (garmentId) => (await post<{ garment: LiveGarment }>(`/garments/${encodeURIComponent(garmentId)}`, {})).garment,
     failover: async (garmentId, providers) =>
       (await post<{ connection: LiveConnection }>("/failover", { garment_id: garmentId, providers })).connection,
+    failoverEdit: async (providers) => {
+      const { connection, edit } = await post<{ connection: LiveConnection; edit: EditInput }>("/failover", { providers });
+      return { connection, edit };
+    },
+    setPrompt: async (prompt, images) => (await post<{ edit: EditInput }>("/prompt", { prompt, ...(images?.length && { images }) })).edit,
     end: async (body) => (await post<{ session: LiveSessionSummary }>("/end", body)).session || null,
     endOnUnload: (body) => {
       try {

@@ -1,8 +1,10 @@
-import { isBusy, onVideoFlowing, type MediaConnector } from "./media";
+import { isBusy, isEditInput, onVideoFlowing, type MediaConnector } from "./media";
+import type { StreamInput } from "./types";
 
 // The iKawn Mirror connector (TryItOn's live backup stream). TryItOn's backend creates the iKawn session with its own
 // account key and hands it over in `connection.ikawn.session`; iKawn's hosted SDK takes it from there: media over its
 // own WebRTC bridge, heartbeats and credential renewal with the scoped token in that session, and garment switches.
+// A realtime editing session streams in its "video_edit" mode: a prompt and an optional reference image.
 // TryItOn's backend also ends the iKawn session when ours closes.
 // Ported from the TryItOn web app's client (tryiton/frontend/lib/ikawnLiveClient.js).
 
@@ -25,13 +27,13 @@ export interface IkawnSdk {
     connect(
       stream: MediaStream,
       opts: {
-        capability: "tryon";
-        referenceImage: File;
+        capability: "tryon" | "video_edit";
+        referenceImage?: File;
         prompt: string;
         signal: AbortSignal;
         onRemoteStream: (stream: MediaStream) => void;
       },
-    ): Promise<{ set(input: { referenceImage: File; prompt: string }): Promise<unknown>; disconnect(): unknown }>;
+    ): Promise<{ set(input: { referenceImage?: File; prompt: string }): Promise<unknown>; disconnect(): unknown }>;
   };
 }
 
@@ -66,6 +68,14 @@ export const dataUriToFile = (dataUri: string, name = "garment"): File => {
   const type = match[1];
 
   return new File([bytes], `${name}.${type.split("/")[1] || "jpg"}`, { type });
+};
+
+// What the SDK's connect and set take for a garment or a prompt. A prompt's reference image is optional.
+const sdkInput = (input: StreamInput): { referenceImage?: File; prompt: string } => {
+  if (!isEditInput(input))
+    return { referenceImage: dataUriToFile(input.referenceImage), prompt: input.prompt || "" };
+
+  return { prompt: input.prompt, ...(input.referenceImage && { referenceImage: dataUriToFile(input.referenceImage, "reference") }) };
 };
 
 /** An iKawn connector that loads the SDK with `loadSdk` (tests pass a fake). */
@@ -131,7 +141,7 @@ export const createIkawnConnector =
     // One garment change at a time (each takes a few seconds), and only the newest one waiting: a look the shopper
     // moved past is never sent.
     let sending = false;
-    let pending: { referenceImage: string; prompt: string } | null = null;
+    let pending: StreamInput | null = null;
     const flushSends = async () => {
       if (sending || !live || !pending)
         return;
@@ -140,7 +150,7 @@ export const createIkawnConnector =
         const next = pending;
         pending = null;
         try {
-          await live.set({ referenceImage: dataUriToFile(next.referenceImage), prompt: next.prompt || "" });
+          await live.set(sdkInput(next));
         } catch (err) {
           // Best-effort: the stream keeps the previous look; a later switch sends again.
           opts.log?.("garment switch failed", err instanceof Error ? err.message : String(err));
@@ -169,9 +179,8 @@ export const createIkawnConnector =
         },
       });
       const conn = await mirror.connect(new MediaStream([sentTrack]), {
-        capability: "tryon",
-        referenceImage: dataUriToFile(opts.input.referenceImage),
-        prompt: opts.input.prompt || "",
+        capability: isEditInput(opts.input) ? "video_edit" : "tryon",
+        ...sdkInput(opts.input),
         signal: abort.signal,
         onRemoteStream: (stream) => {
           opts.log?.("remote stream", stream.getTracks().map((t) => t.kind));
@@ -193,7 +202,7 @@ export const createIkawnConnector =
 
     return {
       send: (input) => {
-        pending = { referenceImage: input.referenceImage, prompt: input.prompt };
+        pending = input;
         void flushSends();
       },
       close: () => {

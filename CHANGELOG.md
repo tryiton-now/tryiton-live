@@ -3,6 +3,17 @@
 All notable changes to `tryiton-live` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-16
+
+### Added
+
+- Realtime editing. A start response with an `edit` input (a session started with a `prompt`) connects like a
+  try-on session. `live.setPrompt(prompt, images?)` changes the edit on the running stream and resolves with the new
+  `EditInput`.
+- Edit sessions fail over to the backup stream like try-on sessions, and a prompt changed during the failover is
+  kept.
+- `EditInput` and `StreamInput` types. `LiveStartResponse.edit` and `LiveSessionSummary.kind` are optional.
+
 ## [0.5.1] - 2026-12-16
 
 ### Fixed
