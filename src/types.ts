@@ -52,8 +52,9 @@ export interface LiveConnection {
   /**
    * "ikawn" when the server already knows this session may switch to the backup if the primary stream fails to
    * connect. The SDK asks for the switch either way (sending the providers it plays); the server decides.
+   * "vidu" was the previous value; accepted so the `tryiton` server SDK's start response type-checks here unchanged.
    */
-  backup?: "ikawn" | null;
+  backup?: "ikawn" | "vidu" | null;
 }
 
 /**
