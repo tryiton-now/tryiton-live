@@ -3,6 +3,13 @@
 All notable changes to `tryiton-live` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-16
+
+### Fixed
+
+- `LiveConnection.backup` also accepts `"vidu"`, so a start response typed by the `tryiton` server SDK passes to
+  `connectLiveTryOn` without a TypeScript error.
+
 ## [0.5.0] - 2026-12-05
 
 New backup stream. 0.4 keeps working, but only 0.5 gets the new backup.
