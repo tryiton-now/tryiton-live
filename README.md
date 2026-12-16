@@ -75,7 +75,7 @@ Each prompt replaces the last one, at most one every 2 seconds. A refused prompt
 
 ## Good to know
 
-- **Billing.** 1 credit buys 3 seconds by default, counted from the first try-on frame. The SDK sends the billing
+- **Billing.** 1 credit buys 5 seconds by default, counted from the first try-on frame. The SDK sends the billing
   heartbeat for you. A stream that fails to connect gets its credit back, up to 5 a day.
   [Billing rules](https://docs.tryiton.now/docs/concepts/live-tryon-billing).
 - **Backup stream.** If the primary stream fails before the first frame, the SDK moves the same session to the backup
