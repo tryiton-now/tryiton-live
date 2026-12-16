@@ -8,6 +8,7 @@ export type { AiDisclosureOptions, AiDisclosurePosition } from "./disclosure";
 export type { LiveErrorCode } from "./errors";
 export type {
   ConnectOptions,
+  EditInput,
   GarmentInput,
   IkawnConnection,
   LiveConnection,
@@ -17,5 +18,6 @@ export type {
   LiveSessionSummary,
   LiveStartResponse,
   LiveStatus,
+  StreamInput,
   ViduConnection,
 } from "./types";

@@ -6,6 +6,7 @@ import type { MediaConnectOptions } from "../src/media";
 import type { LiveStartResponse } from "../src/types";
 
 const INPUT = { prompt: "a blue shirt", enhancePrompt: true, referenceImage: "data:image/jpeg;base64,AA" };
+const EDIT = { prompt: "turn the background into a beach", referenceImage: null, appliedBy: "server" as const };
 
 const VIDU_CONNECTION = {
   provider: "vidu",
@@ -53,6 +54,8 @@ const fakeApi = (overrides: Partial<LiveApi> = {}) => {
     }),
     endOnUnload: vi.fn((body) => void calls.unload.push(body)),
     failover: vi.fn(async () => IKAWN_CONNECTION),
+    failoverEdit: vi.fn(async () => ({ connection: IKAWN_CONNECTION, edit: { ...EDIT, appliedBy: "device" as const } })),
+    setPrompt: vi.fn(async (prompt: string) => ({ prompt, referenceImage: null, appliedBy: "server" as const })),
     ...overrides,
   };
   return { api, calls };
@@ -450,5 +453,71 @@ describe("createLiveApi", () => {
     expect(url).toBe("https://api.test/api/v1/live/sessions/s1/end?secret=s%20e%20c");
     expect(init.keepalive).toBe(true);
     expect((init.headers as Record<string, string>)["Content-Type"]).toBe("text/plain");
+  });
+});
+
+describe("realtime editing", () => {
+  const editStart = () => startResponse({ garment: null, edit: EDIT });
+
+  it("streams the start prompt, with no garment", async () => {
+    const { api } = fakeApi();
+    const pending = connect(api, {}, editStart());
+    await vi.waitFor(() => expect(media).toBeDefined());
+    expect(media!.opts.input).toEqual(EDIT);
+    media!.opts.onConnected();
+    expect((await pending).status).toBe("live");
+    expect(api.switchGarment).not.toHaveBeenCalled();
+  });
+
+  it("setPrompt leaves a primary-stream prompt to the server, and hands a backup-stream one to the stream", async () => {
+    const device = { prompt: "pink hair", referenceImage: "data:image/jpeg;base64,RR", appliedBy: "device" as const };
+    const { api } = fakeApi({ setPrompt: vi.fn().mockResolvedValueOnce({ ...EDIT, prompt: "pink hair" }).mockResolvedValueOnce(device) });
+    const pending = connect(api, {}, editStart());
+    await vi.waitFor(() => expect(media).toBeDefined());
+    media!.opts.onConnected();
+    const live = await pending;
+
+    expect((await live.setPrompt("pink hair", ["r1"])).appliedBy).toBe("server");
+    expect(api.setPrompt).toHaveBeenCalledWith("pink hair", ["r1"]);
+    expect(media!.sent).toEqual([]);
+
+    await live.setPrompt("pink hair");
+    expect(media!.sent).toEqual([device]);
+  });
+
+  it("fails over without a garment and reopens on the prompt the server answers", async () => {
+    const { api } = fakeApi();
+    const pending = connect(api, {}, editStart());
+    await vi.waitFor(() => expect(media).toBeDefined());
+    medias[0].opts.onFailure(new Error("no frames"), { busy: false });
+    await vi.waitFor(() => expect(medias.length).toBe(2));
+
+    expect(api.failoverEdit).toHaveBeenCalledTimes(1);
+    expect(api.failover).not.toHaveBeenCalled();
+    expect(medias[1].opts.provider).toBe("ikawn");
+    expect(medias[1].opts.input).toEqual({ ...EDIT, appliedBy: "device" });
+    medias[1].opts.onConnected();
+    await pending;
+  });
+
+  it("keeps a prompt changed while the failover was on its way", async () => {
+    let answer!: (v: Awaited<ReturnType<LiveApi["failoverEdit"]>>) => void;
+    const newer = { prompt: "newer", referenceImage: null, appliedBy: "device" as const };
+    const { api } = fakeApi({
+      failoverEdit: vi.fn(() => new Promise((resolve) => (answer = resolve))),
+      setPrompt: vi.fn(async () => newer),
+    });
+    const live = new LiveTryOnSession(editStart(), {}, { api, connectMedia, getCamera: async () => camera(), pageEvents: null, now: () => Date.now() });
+    const opened = live.open();
+    await vi.waitFor(() => expect(media).toBeDefined());
+    medias[0].opts.onFailure(new Error("no frames"), { busy: false });
+    await vi.waitFor(() => expect(api.failoverEdit).toHaveBeenCalled());
+
+    await live.setPrompt("newer");
+    answer({ connection: IKAWN_CONNECTION, edit: { ...EDIT, appliedBy: "device" } });
+    await vi.waitFor(() => expect(medias.length).toBe(2));
+    expect(medias[1].opts.input).toEqual(newer);
+    medias[1].opts.onConnected();
+    await opened;
   });
 });

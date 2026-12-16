@@ -117,6 +117,22 @@ describe("the iKawn connector", () => {
     expect(state.connectOpts.referenceImage.type).toBe("image/png");
   });
 
+  it("streams a realtime editing prompt in edit mode, with its reference image only when there is one", async () => {
+    const { state, load } = fakeSdk();
+    const { conn } = open(load, { input: { prompt: "pink hair", referenceImage: null, appliedBy: "device" } });
+    await vi.waitFor(() => expect(state.connectOpts).toBeDefined());
+
+    expect(state.connectOpts.capability).toBe("video_edit");
+    expect(state.connectOpts.prompt).toBe("pink hair");
+    expect(state.connectOpts.referenceImage).toBeUndefined();
+
+    conn.send({ prompt: "wear the cap from <Image1>", referenceImage: IMAGE, appliedBy: "device" });
+    await vi.waitFor(() => expect(state.sent).toHaveLength(1));
+    const sent = state.sent[0] as { prompt: string; referenceImage: File };
+    expect(sent.prompt).toBe("wear the cap from <Image1>");
+    expect(sent.referenceImage).toBeInstanceOf(File);
+  });
+
   it("loads the SDK from an override", async () => {
     const { state, load } = fakeSdk();
     open(load, { ikawnSdkUrl: "https://cdn.shop.test/mirror.js" });

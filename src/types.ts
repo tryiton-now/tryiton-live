@@ -8,6 +8,21 @@ export interface GarmentInput {
   referenceImage: string;
 }
 
+/**
+ * A realtime editing prompt as the stream gets it (from the start response, a prompt change or a failover).
+ * `appliedBy: "server"`: the primary stream, which TryItOn's server already changed. `"device"`: the backup stream,
+ * which this SDK hands `prompt` and `referenceImage` to.
+ */
+export interface EditInput {
+  prompt: string;
+  /** JPEG data URI of the first reference image, for the backup stream; null otherwise. */
+  referenceImage: string | null;
+  appliedBy: "server" | "device";
+}
+
+/** What a stream connector is given: a garment (live try-on) or a prompt (realtime editing). */
+export type StreamInput = GarmentInput | EditInput;
+
 export interface LiveGarment {
   id: string;
   category: string;
@@ -24,6 +39,8 @@ export interface LiveSessionSummary {
   seconds: number;
   creditsCharged: number;
   endUserId: string | null;
+  /** "garment" (live try-on) or "edit" (realtime editing). */
+  kind?: "garment" | "edit";
 }
 
 /** What the device joins a Vidu stream with (Aliyun RTC). */
@@ -69,6 +86,8 @@ export interface LiveStartResponse {
   maxSeconds: number;
   secondsLeft: number;
   garment?: LiveGarment | null;
+  /** A realtime editing session's first prompt (the session was started with `prompt` instead of a garment). */
+  edit?: EditInput;
 }
 
 export type LiveStatus = "connecting" | "live" | "ended";
@@ -133,7 +152,7 @@ export interface ConnectOptions {
    */
   endWhenHidden?: boolean;
   onStatusChange?: (status: LiveStatus) => void;
-  /** The stream failed to connect and the session switched to the other provider (still connecting). */
+  /** The stream failed to connect and the session switched to the other stream (still connecting). */
   onFailover?: (info: { from: string; to: string; error: Error }) => void;
   /** Seconds the stream may still run, updated every second while live and on every heartbeat. */
   onSecondsLeft?: (seconds: number) => void;

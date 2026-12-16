@@ -1,12 +1,12 @@
-import type { GarmentInput, IkawnConnection, ViduConnection } from "./types";
+import type { EditInput, IkawnConnection, StreamInput, ViduConnection } from "./types";
 
 // The media connection contract every stream connector implements. vidu.ts has the primary stream's connector,
 // ikawn.ts the backup's, providers.ts picks one by the connection's provider.
 
 /** A running media connection. */
 export interface MediaConnection {
-  /** Swap the garment on the running stream (no reconnect). */
-  send(input: GarmentInput): void;
+  /** Swap the garment, or the realtime editing prompt, on the running stream (no reconnect). */
+  send(input: StreamInput): void;
   close(): void;
 }
 
@@ -24,7 +24,8 @@ export interface MediaConnectOptions {
   /** iKawn: where to load its SDK from. */
   ikawnSdkUrl?: string;
   camera: MediaStream;
-  input: GarmentInput;
+  /** The garment, or for a realtime editing session the prompt, the stream starts with. */
+  input: StreamInput;
   onRemoteStream(stream: MediaStream): void;
   /** Once, when the provider session is up and an edited video track has arrived. Billing starts here. */
   onConnected(): void;
@@ -37,6 +38,9 @@ export interface MediaConnectOptions {
 }
 
 export type MediaConnector = (opts: MediaConnectOptions) => MediaConnection;
+
+/** True for a realtime editing prompt, false for a garment. */
+export const isEditInput = (input: StreamInput): input is EditInput => "appliedBy" in input;
 
 /** A provider error that means its concurrent-session cap is full (same text as the TryItOn apps' liveMedia.js). */
 export const isBusy = (text: string | undefined | null) => /session.?limit|too many (live )?sessions|at capacity|\b429\b/i.test(text || "");

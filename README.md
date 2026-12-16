@@ -59,6 +59,20 @@ await live.end();
 `connectLiveTryOn` resolves when the try-on video arrives. If none arrives within `connectTimeoutMs` (30 s on the
 primary stream and 45 s on the backup by default), it rejects with a `TryItOnLiveError` and the session ends.
 
+### Realtime editing
+
+When your server starts the session with a `prompt` instead of a garment, the stream shows the camera changed by
+that prompt. Change it on the running stream:
+
+```js
+await live.setPrompt("Dye the hair pastel pink.");
+await live.setPrompt("Put the cap from <Image1> on the person.", [referenceId]); // reference images
+```
+
+Each prompt replaces the last one, at most one every 2 seconds. A refused prompt rejects with `http_error` and
+`apiName: "PromptBlocked"`, and the stream keeps its last prompt.
+[Realtime Editing Quickstart](https://docs.tryiton.now/docs/guides/realtime-editing-quickstart).
+
 ## Good to know
 
 - **Billing.** 1 credit buys 3 seconds by default, counted from the first try-on frame. The SDK sends the billing

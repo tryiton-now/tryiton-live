@@ -6,6 +6,7 @@ import { connectProvider, LIVE_PROVIDERS } from "./providers";
 import { VIDU_SDK_PATH } from "./vidu";
 import type {
   ConnectOptions,
+  EditInput,
   GarmentInput,
   LiveConnection,
   LiveEndReason,
@@ -14,6 +15,7 @@ import type {
   LiveSessionSummary,
   LiveStartResponse,
   LiveStatus,
+  StreamInput,
 } from "./types";
 
 // Session engine: camera → WebRTC to the media provider → prepaid billing heartbeats every `secondsPerCredit`
@@ -23,6 +25,8 @@ import type {
 // Backup stream: if the stream fails before its first frame, the same session switches to the other provider
 // (POST .../failover with the providers this SDK plays; the server decides) and connects again, unbilled until the
 // new stream's first frame. Once per session.
+// Realtime editing: a session started with a prompt streams that prompt instead of a garment. setPrompt replaces it;
+// the primary stream is changed by TryItOn's server, the backup by this SDK (`appliedBy`).
 
 const MAX_HEARTBEAT_FAILURES = 2;
 const HEARTBEAT_RETRY_MS = 2000;
@@ -103,7 +107,9 @@ export class LiveTryOnSession {
   private connection: LiveConnection;
   // The garment on screen, which a failover hands to the other provider.
   private garmentId: string | null;
-  private input: GarmentInput | null = null;
+  private input: StreamInput | null = null;
+  // Bumped on every prompt change, so a failover in flight doesn't put back the prompt it reopened on.
+  private editVersion = 0;
   private failedOver = false;
   // Bumped when the session switches provider, so a garment switch in flight across it can be sent again.
   private connectionVersion = 0;
@@ -132,6 +138,11 @@ export class LiveTryOnSession {
   // A getter on purpose: callbacks flip `status` between awaits, so it must be re-read, not narrowed.
   private get isEnded(): boolean {
     return this.status === "ended";
+  }
+
+  // Started with a prompt (realtime editing) instead of a garment.
+  private get isEdit(): boolean {
+    return !!this.start.edit;
   }
 
   constructor(start: LiveStartResponse, opts: ConnectOptions, deps: SessionDeps) {
@@ -163,7 +174,7 @@ export class LiveTryOnSession {
       this.deps.visibility?.addEventListener("visibilitychange", this.onVisibility);
 
     try {
-      this.input = await this.firstGarmentInput();
+      this.input = this.start.edit || (await this.firstGarmentInput());
       // A camera whose video track already ended (iOS stops it while the page is hidden) would stream black: open a
       // fresh one instead, which this session then owns and stops.
       if (this.opts.camera && hasLiveVideo(this.opts.camera))
@@ -197,7 +208,7 @@ export class LiveTryOnSession {
         viduSdkUrl: this.opts.viduSdkUrl || defaultViduSdkUrl(this.opts.apiBaseUrl || DEFAULT_API_BASE_URL),
         ...(this.opts.ikawnSdkUrl && { ikawnSdkUrl: this.opts.ikawnSdkUrl }),
         camera: this.camera as MediaStream,
-        input: this.input as GarmentInput,
+        input: this.input as StreamInput,
         ...(this.opts.connectTimeoutMs != null && { connectTimeoutMs: this.opts.connectTimeoutMs }),
         onRemoteStream: (stream) => this.opts.onStream?.(stream),
         // Serialized so the details survive log collectors that don't expand objects.
@@ -243,7 +254,7 @@ export class LiveTryOnSession {
   // Asked even without `connection.backup`: a server that started the session for an older client still switches it
   // when this device says it plays the backup.
   private canFailOver(): boolean {
-    return !this.failedOver && !!this.garmentId && !this.isEnded;
+    return !this.failedOver && (!!this.garmentId || this.isEdit) && !this.isEnded;
   }
 
   // The stream failed before its first frame: switch this session to the other provider and connect again. Still
@@ -252,9 +263,17 @@ export class LiveTryOnSession {
     this.failedOver = true;
     this.media = null;
     const garmentId = this.garmentId as string;
+    const editVersion = this.editVersion;
     let connection: LiveConnection;
     try {
-      connection = await this.deps.api.failover(garmentId, LIVE_PROVIDERS);
+      if (this.isEdit) {
+        const moved = await this.deps.api.failoverEdit(LIVE_PROVIDERS);
+        connection = moved.connection;
+        // A prompt that changed meanwhile is newer than the one the server reopened on.
+        if (this.editVersion === editVersion)
+          this.input = moved.edit;
+      } else
+        connection = await this.deps.api.failover(garmentId, LIVE_PROVIDERS);
     } catch (err: any) {
       // No backup after all: report the stream's failure, or the backup being full.
       const error = err?.apiName === "LiveTryonBusy" ? new TryItOnLiveError("busy", "The live service is at capacity. Try again in a moment.") : streamError;
@@ -271,7 +290,7 @@ export class LiveTryOnSession {
     this.connection = connection;
     this.connectionVersion += 1;
     // Switched to another garment while the failover was on its way: the new stream opened with the old one.
-    if (this.garmentId !== garmentId)
+    if (!this.isEdit && this.garmentId !== garmentId)
       this.resendGarment(this.garmentId as string);
     this.opts.onFailover?.({ from, to: connection.provider, error: streamError });
     this.connectMedia(resolve, reject);
@@ -297,6 +316,26 @@ export class LiveTryOnSession {
       this.media?.send(garment.input);
 
     return garment;
+  }
+
+  /**
+   * Replace a realtime editing session's prompt on the running stream (no reconnect). Each prompt replaces the last
+   * one: to combine edits, send them as one prompt. `images`: up to 2 reference ids from your server's
+   * `uploadLiveReference`, named in the prompt as `<Image1>` and `<Image2>`. At most one prompt every 2 seconds.
+   * Free. A prompt that isn't allowed rejects with `apiName` "PromptBlocked", and the stream keeps its last prompt.
+   * @throws TryItOnLiveError `http_error` (apiName: PromptBlocked, PromptTooSoon, NotAnEditSession, ...)
+   */
+  async setPrompt(prompt: string, images?: string[]): Promise<EditInput> {
+    if (this.isEnded)
+      throw new TryItOnLiveError("connect_failed", "The session has ended.");
+    const edit = await this.deps.api.setPrompt(prompt, images);
+    this.editVersion += 1;
+    this.input = edit;
+    // The primary stream changed on the server; the backup takes the prompt from here.
+    if (edit.appliedBy === "device" && !this.isEnded)
+      this.media?.send(edit);
+
+    return edit;
   }
 
   /** End the session (idempotent). Resolves with the final usage. */
@@ -451,8 +490,8 @@ export class LiveTryOnSession {
 }
 
 /**
- * Start streaming a live try-on session your server created with `POST /api/v1/live/sessions`.
- * Resolves once the try-on video is live; rejects with a TryItOnLiveError otherwise.
+ * Start streaming a live session your server created with `POST /api/v1/live/sessions`: live try-on (a garment) or
+ * realtime editing (a prompt). Resolves once the edited video is live; rejects with a TryItOnLiveError otherwise.
  *
  * @example
  *   const start = await fetch("/my-server/live-session", { method: "POST" }).then((r) => r.json());
