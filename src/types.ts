@@ -1,4 +1,5 @@
 import type { AiDisclosureOptions } from "./disclosure";
+import type { LiveTryOnSession } from "./session";
 
 /** What the stream needs for one garment (from the start response or a switch). */
 export interface GarmentInput {
@@ -57,20 +58,23 @@ export interface IkawnConnection {
 
 /** Where the device streams: from the start response, or from a failover. */
 export interface LiveConnection {
-  /** "vidu": the primary stream. "ikawn": the backup stream. */
-  provider: "vidu" | "ikawn" | (string & {});
+  /** "primary" or "backup": the stream the session uses. (The older response shape names it after its engine.) */
+  provider: "primary" | "backup" | (string & {});
   model: string;
   /** Always null now. Kept for code written against 0.4. */
   token: string | null;
-  /** On the primary stream only. */
-  vidu?: ViduConnection;
-  /** On the backup stream only. */
-  ikawn?: IkawnConnection;
+  /** What the device joins. Opaque: it comes from your server's start response, pass it on unchanged. */
+  stream?: ViduConnection | IkawnConnection | Record<string, unknown>;
   /**
-   * "ikawn" when the server already knows this session may switch to the backup if the primary stream fails to
-   * connect. The SDK asks for the switch either way (sending the providers it plays); the server decides.
-   * "vidu" was the previous value; accepted so the `tryiton` server SDK's start response type-checks here unchanged.
+   * "backup" when the server already knows this session may switch to the backup if the primary stream fails to
+   * connect. The SDK asks for the switch either way (sending the streams it plays); the server decides.
    */
+  failover?: "backup" | null;
+  /** @deprecated The response shape of integrations that sent no `providers` or older codes. Read as `stream`. */
+  vidu?: ViduConnection;
+  /** @deprecated The response shape of integrations that sent no `providers` or older codes. Read as `stream`. */
+  ikawn?: IkawnConnection;
+  /** @deprecated The response shape of integrations that sent no `providers` or older codes. Read as `failover`. */
   backup?: "ikawn" | "vidu" | null;
 }
 
@@ -130,11 +134,15 @@ export interface ConnectOptions {
    * Where the primary stream loads its video engine from. Default: `/vendor/aliyun-rtc-sdk-7.1.9.js` on the
    * `apiBaseUrl` origin. Only loaded when a session streams on it.
    */
-  viduSdkUrl?: string;
+  primarySdkUrl?: string;
   /**
    * Where the backup stream loads its player from (an ES module). Default: its provider's hosted build. Only loaded
    * when a session streams on the backup.
    */
+  backupSdkUrl?: string;
+  /** @deprecated Use `primarySdkUrl`. */
+  viduSdkUrl?: string;
+  /** @deprecated Use `backupSdkUrl`. */
   ikawnSdkUrl?: string;
   /** Garment to start with when the start response carries none. */
   garmentId?: string;
@@ -156,8 +164,52 @@ export interface ConnectOptions {
   onFailover?: (info: { from: string; to: string; error: Error }) => void;
   /** Seconds the stream may still run, updated every second while live and on every heartbeat. */
   onSecondsLeft?: (seconds: number) => void;
-  /** Called once, whoever ended it. */
+  /** Called once, whoever ended it. With `autoRestart`, once per session. */
   onEnd?: (result: LiveEndResult) => void;
   /** Log media connection states and provider errors to the console (`[tryiton-live]`). */
   debug?: boolean;
+  /**
+   * Start a new session when one ends with a failure, for screens nobody watches (kiosks, mirrors). Off by default.
+   * Only your server can start a session, so `getStart` asks it for a new start response.
+   */
+  autoRestart?: AutoRestartOptions;
+}
+
+/** Auto-restart: why the last session ended and when the next one starts. */
+export interface LiveRestartInfo {
+  /** Restarts since the last session that streamed for 30 s or more, this one included. */
+  attempt: number;
+  /** Wait before asking `getStart`. */
+  delayMs: number;
+  reason: LiveEndReason;
+  error: Error | null;
+}
+
+/** Auto-restart stopped after `maxAttempts` failures in a row. */
+export interface LiveGiveUpInfo {
+  attempts: number;
+  reason: LiveEndReason;
+  error: Error | null;
+}
+
+export interface AutoRestartOptions {
+  /**
+   * Start a new session: ask your server, which calls `POST /api/v1/live/sessions` with its API key, and resolve with
+   * the start response, as you would pass it to `connectLiveTryOn`. A rejection counts as a failed attempt.
+   */
+  getStart: () => Promise<LiveStartResponse>;
+  /** Failed attempts in a row before giving up. Default 5. A session that streams for 30 s or more resets the count. */
+  maxAttempts?: number;
+  /** Wait before the first attempt, doubled after each failed one. Default 2000. */
+  initialDelayMs?: number;
+  /** Longest wait between attempts. Default 60000. */
+  maxDelayMs?: number;
+  /** Abort to stop for good: ends the current session (reason `user`) and cancels a pending restart. */
+  signal?: AbortSignal;
+  /** A session ended with a failure. A new one starts after `delayMs`. */
+  onRestarting?: (info: LiveRestartInfo) => void;
+  /** The new session is live. Use it from now on (`switchGarment`, `end`): the old one has ended. */
+  onRestarted?: (live: LiveTryOnSession, info: { attempt: number }) => void;
+  /** No more restarts: `maxAttempts` failed in a row. Show a fallback, or try again later with `connectLiveTryOn`. */
+  onGiveUp?: (info: LiveGiveUpInfo) => void;
 }

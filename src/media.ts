@@ -15,11 +15,13 @@ export interface MediaConnectOptions {
   model: string;
   /** Always null now; kept for connectors written against 0.4. */
   token: string | null;
-  /** Vidu: the channel to join. */
+  /** What to join: the primary stream's channel, or the backup stream's session (`connection.stream`). */
+  stream?: ViduConnection | IkawnConnection | Record<string, unknown>;
+  /** Vidu: the channel to join. Set with `stream` on the primary stream; connectors read either. */
   vidu?: ViduConnection;
   /** Vidu: where to load its video engine script from. */
   viduSdkUrl?: string;
-  /** iKawn: the session TryItOn's backend created. */
+  /** iKawn: the session TryItOn's backend created. Set with `stream` on the backup stream. */
   ikawn?: IkawnConnection;
   /** iKawn: where to load its SDK from. */
   ikawnSdkUrl?: string;

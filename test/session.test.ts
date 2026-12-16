@@ -8,6 +8,7 @@ import type { LiveStartResponse } from "../src/types";
 const INPUT = { prompt: "a blue shirt", enhancePrompt: true, referenceImage: "data:image/jpeg;base64,AA" };
 const EDIT = { prompt: "turn the background into a beach", referenceImage: null, appliedBy: "server" as const };
 
+// The response shape of integrations that sent no `providers` or the older codes (the SDK still reads it).
 const VIDU_CONNECTION = {
   provider: "vidu",
   model: "vidu-s2-editing",
@@ -16,6 +17,16 @@ const VIDU_CONNECTION = {
   vidu: { rtc: { token: "rtc", userId: "u1" }, renderUid: "r1" },
 } as const;
 const IKAWN_CONNECTION = { provider: "ikawn", model: "ikawn-mirror", token: null, ikawn: { session: { sessionId: "ik1" } } } as const;
+
+// What an integration that sends "primary" and "backup" gets back.
+const PRIMARY_CONNECTION = {
+  provider: "primary",
+  model: "stream-primary",
+  token: null,
+  failover: "backup",
+  stream: { rtc: { token: "rtc", userId: "u1" }, renderUid: "r1" },
+} as const;
+const BACKUP_CONNECTION = { provider: "backup", model: "stream-backup", token: null, stream: { session: { sessionId: "ik1" } } } as const;
 
 const startResponse = (extra: Partial<LiveStartResponse> = {}): LiveStartResponse => ({
   session: { id: "s1", status: "active", endReason: null, seconds: 0, creditsCharged: 0, endUserId: null },
@@ -80,7 +91,7 @@ describe("connectLiveTryOn", () => {
     const pending = connect(api, { onStatusChange: (s: string) => statuses.push(s) });
     await vi.waitFor(() => expect(media).toBeDefined());
     expect(media.opts.input).toEqual(INPUT);
-    expect(media.opts.vidu).toEqual(VIDU_CONNECTION.vidu);
+    expect(media.opts.stream).toEqual(VIDU_CONNECTION.vidu);
 
     media.opts.onConnected();
     const live = await pending;
@@ -256,11 +267,11 @@ describe("the backup stream", () => {
     const pending = connectLiveTryOn(withBackup(), {}, { api, connectMedia: picky, getCamera: async () => camera(), pageEvents: null, now: () => Date.now() });
     await vi.waitFor(() => expect(media).toBeDefined());
 
-    expect(api.failover).toHaveBeenCalledWith("g1", ["vidu", "ikawn"]);
-    expect(media!.opts.provider).toBe("ikawn");
+    expect(api.failover).toHaveBeenCalledWith("g1", ["primary", "backup"]);
+    expect(media!.opts.provider).toBe("backup");
     expect(calls.end).toHaveLength(0);
     media!.opts.onConnected();
-    expect((await pending).provider).toBe("ikawn");
+    expect((await pending).provider).toBe("backup");
   });
 
   it("switches the same session to the backup when the primary fails to connect, unbilled until its first frame", async () => {
@@ -273,15 +284,15 @@ describe("the backup stream", () => {
     primaryFails();
     await vi.waitFor(() => expect(medias).toHaveLength(2));
 
-    expect(api.failover).toHaveBeenCalledWith("g1", ["vidu", "ikawn"]);
-    expect(medias[1].opts).toMatchObject({ provider: "ikawn", token: null, ikawn: IKAWN_CONNECTION.ikawn, input: INPUT });
-    expect(onFailover).toHaveBeenCalledWith(expect.objectContaining({ from: "vidu", to: "ikawn" }));
+    expect(api.failover).toHaveBeenCalledWith("g1", ["primary", "backup"]);
+    expect(medias[1].opts).toMatchObject({ provider: "backup", token: null, stream: IKAWN_CONNECTION.ikawn, input: INPUT });
+    expect(onFailover).toHaveBeenCalledWith(expect.objectContaining({ from: "primary", to: "backup" }));
     expect(calls.end).toHaveLength(0);
     expect(statuses).toEqual([]);
 
     medias[1].opts.onConnected();
     const live = await pending;
-    expect(live.provider).toBe("ikawn");
+    expect(live.provider).toBe("backup");
     expect(live.status).toBe("live");
     await vi.advanceTimersByTimeAsync(2000);
     expect(calls.heartbeat).toBe(1);
@@ -297,7 +308,7 @@ describe("the backup stream", () => {
     primaryFails();
     await vi.waitFor(() => expect(medias).toHaveLength(2));
 
-    expect(api.failover).toHaveBeenCalledWith("g2", ["vidu", "ikawn"]);
+    expect(api.failover).toHaveBeenCalledWith("g2", ["primary", "backup"]);
     expect(medias[1].opts.input.prompt).toBe("g2");
     medias[1].opts.onConnected();
     await pending;
@@ -319,7 +330,7 @@ describe("the backup stream", () => {
     const switching = session.switchGarment("g2"); // the server answers after the failover
     primaryFails();
     await vi.waitFor(() => expect(medias).toHaveLength(2));
-    expect(api.failover).toHaveBeenCalledWith("g1", ["vidu", "ikawn"]);
+    expect(api.failover).toHaveBeenCalledWith("g1", ["primary", "backup"]);
     finishSwitch!();
     await switching;
 
@@ -396,10 +407,10 @@ describe("the backup stream", () => {
     const pending = connect(api, { apiBaseUrl: "https://api.test/api/v1" }, startResponse({ connection: VIDU_CONNECTION }));
     await vi.waitFor(() => expect(media).toBeDefined());
 
-    expect(media.opts).toMatchObject({ provider: "vidu", vidu: VIDU_CONNECTION.vidu });
+    expect(media.opts).toMatchObject({ provider: "primary", stream: VIDU_CONNECTION.vidu });
     expect(media.opts.viduSdkUrl).toBe("https://api.test/vendor/aliyun-rtc-sdk-7.1.9.js");
     media.opts.onConnected();
-    expect((await pending).provider).toBe("vidu");
+    expect((await pending).provider).toBe("primary");
   });
 
   it("defaults the engine to tryiton.now and takes an override", async () => {
@@ -413,9 +424,51 @@ describe("the backup stream", () => {
     expect(medias[1].opts.viduSdkUrl).toBe("https://cdn.shop.test/rtc.js");
   });
 
+  it("streams a session started with \"primary\" and \"backup\" (the neutral response shape)", async () => {
+    const { api } = fakeApi();
+    const pending = connect(api, { primarySdkUrl: "https://cdn.shop.test/rtc.js" }, startResponse({ connection: PRIMARY_CONNECTION }));
+    await vi.waitFor(() => expect(media).toBeDefined());
+    expect(media.opts).toMatchObject({ provider: "primary", stream: PRIMARY_CONNECTION.stream, viduSdkUrl: "https://cdn.shop.test/rtc.js" });
+    media.opts.onConnected();
+    expect((await pending).provider).toBe("primary");
+  });
+
+  it("starts straight on the backup when the server picked it, and takes backupSdkUrl", async () => {
+    const { api } = fakeApi();
+    const pending = connect(api, { backupSdkUrl: "https://cdn.shop.test/player.js" }, startResponse({ connection: BACKUP_CONNECTION }));
+    await vi.waitFor(() => expect(media).toBeDefined());
+    expect(media.opts).toMatchObject({ provider: "backup", stream: BACKUP_CONNECTION.stream, ikawnSdkUrl: "https://cdn.shop.test/player.js" });
+    media.opts.onConnected();
+    expect((await pending).provider).toBe("backup");
+  });
+
+  it("fails over on a neutral answer and keeps asking for the streams by their neutral names", async () => {
+    const { api } = fakeApi({ failover: vi.fn(async () => BACKUP_CONNECTION) });
+    const onFailover = vi.fn();
+    const pending = connect(api, { onFailover }, startResponse({ connection: PRIMARY_CONNECTION }));
+    await vi.waitFor(() => expect(media).toBeDefined());
+    media.opts.onFailure(new Error("no frame"), { busy: false });
+    await vi.waitFor(() => expect(medias).toHaveLength(2));
+    expect(api.failover).toHaveBeenCalledWith("g1", ["primary", "backup"]);
+    expect(medias[1].opts).toMatchObject({ provider: "backup", stream: BACKUP_CONNECTION.stream });
+    expect(onFailover).toHaveBeenCalledWith(expect.objectContaining({ from: "primary", to: "backup" }));
+    medias[1].opts.onConnected();
+    await pending;
+  });
+
+  it("never hands a connector a vendor name, whichever shape the server answered", async () => {
+    const { api } = fakeApi();
+    void connect(api, {}, startResponse({ connection: VIDU_CONNECTION }));
+    await vi.waitFor(() => expect(medias).toHaveLength(1));
+    expect(medias[0].opts.provider).toBe("primary");
+    expect(medias[0].opts).not.toHaveProperty("vidu");
+    expect(medias[0].opts).not.toHaveProperty("ikawn");
+  });
+
   it("rejects a Vidu connection without its channel", () => {
     const { api } = fakeApi();
     expect(() => connect(api, {}, startResponse({ connection: { provider: "vidu", model: "m", token: null } }))).toThrow(TypeError);
+    expect(() => connect(api, {}, startResponse({ connection: { provider: "primary", model: "m", token: null } }))).toThrow(TypeError);
   });
 });
 
@@ -494,7 +547,7 @@ describe("realtime editing", () => {
 
     expect(api.failoverEdit).toHaveBeenCalledTimes(1);
     expect(api.failover).not.toHaveBeenCalled();
-    expect(medias[1].opts.provider).toBe("ikawn");
+    expect(medias[1].opts.provider).toBe("backup");
     expect(medias[1].opts.input).toEqual({ ...EDIT, appliedBy: "device" });
     medias[1].opts.onConnected();
     await pending;

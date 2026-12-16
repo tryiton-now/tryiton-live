@@ -3,6 +3,35 @@
 All notable changes to `tryiton-live` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-16
+
+### Added
+
+- `autoRestart` option for unattended screens. When a session ends with `error` or `stale`, the SDK asks your server
+  for a new start response (`getStart`) and connects it. It backs off (`initialDelayMs`, `maxDelayMs`), gives up after
+  `maxAttempts` failures in a row, and resets the count after a session that streamed for 30 s. Ends your app chose,
+  `time_limit`, `out_of_credits`, `budget`, `superseded` and camera or garment errors never restart.
+- `onRestarting`, `onRestarted` (hands you the new session) and `onGiveUp` callbacks, and an AbortSignal (`signal`)
+  that ends the current session and stops restarting. The camera stays open between sessions.
+- `AutoRestartOptions`, `LiveRestartInfo` and `LiveGiveUpInfo` types.
+- Demo: `examples/basic/kiosk.html`, a full-screen kiosk with auto-restart.
+
+Without `autoRestart`, nothing changes.
+
+### Changed
+
+- The streams are named `"primary"` and `"backup"`. `LIVE_PROVIDERS` is now `["primary", "backup"]`: send it as
+  `providers` from your server (the SDK sends it on a failover too). With it the start response answers
+  `connection.stream` (what the device joins) and `connection.failover`. `session.provider` and `onFailover` report
+  `"primary"` or `"backup"`. The `model` in `connection` is now an id such as `"stream-primary"`.
+- `primarySdkUrl` and `backupSdkUrl` replace `viduSdkUrl` and `ikawnSdkUrl`, which still work.
+
+### Deprecated
+
+- The older response shape (`connection.vidu`, `connection.ikawn`, `connection.backup`, and the older codes in
+  `provider`). The SDK still reads it, so a server that sends no `providers` or the older codes keeps working. Upgrade
+  your server SDK's `providers` to `["primary", "backup"]` when you move to this version.
+
 ## [0.6.1] - 2026-12-16
 
 ### Changed

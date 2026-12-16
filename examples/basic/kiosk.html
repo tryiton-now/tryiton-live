@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TryItOn live try-on kiosk demo</title>
+    <style>
+      body { font: 15px/1.4 system-ui, sans-serif; margin: 0; background: #000; color: #fff; }
+      video { width: 100vw; height: 100vh; object-fit: cover; transform: scaleX(-1); }
+      #status { position: fixed; left: 1rem; bottom: 1rem; padding: .5rem .75rem; background: #0008; border-radius: 6px; }
+      #stop { position: fixed; right: 1rem; bottom: 1rem; }
+    </style>
+  </head>
+  <body>
+    <!-- Unattended screen: one garment, restarts on its own after a failure. Open with ?garment=<image URL>. -->
+    <video id="video" autoplay playsinline muted></video>
+    <div id="status">Starting…</div>
+    <button id="stop">Stop</button>
+
+    <script type="module">
+      import { attachStream, connectLiveTryOn, openCamera } from "./vendor/tryiton-live.js";
+
+      const $ = (id) => document.getElementById(id);
+      const status = (text) => (console.log("[kiosk]", text), ($("status").textContent = text));
+      const post = (url, body) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json());
+      const stop = new AbortController();
+
+      // Your server starts each session with its API key. A failed start throws, which counts as a failed attempt.
+      const startSession = async (garmentId) => {
+        const start = await post("/demo/sessions", { garmentId });
+        if (!start.ok) throw new Error(start.error?.message || "Couldn't start a session.");
+        return start;
+      };
+
+      const run = async () => {
+        const image = new URLSearchParams(location.search).get("garment");
+        if (!image) return status("Open this page with ?garment=<image URL>.");
+
+        const camera = await openCamera();
+        const prepared = await post("/demo/garments", { image });
+        if (!prepared.ok) throw new Error(prepared.error?.message);
+        const garmentId = prepared.garment.id;
+
+        // The first connect can fail too: autoRestart then tries again (onRestarting), unless it's a setup error.
+        await connectLiveTryOn(await startSession(garmentId), {
+          camera,
+          apiBaseUrl: "__API_BASE__",
+          onStream: (stream) => attachStream($("video"), stream),
+          onStatusChange: (s) => status(s),
+          onEnd: ({ reason }) => status(`ended: ${reason}`),
+          autoRestart: {
+            getStart: () => startSession(garmentId),
+            maxAttempts: 10,
+            signal: stop.signal,
+            onRestarting: ({ attempt, delayMs, reason }) => status(`${reason}: restart ${attempt} in ${delayMs / 1000}s`),
+            onRestarted: (live) => status(`live again (session ${live.sessionId})`),
+            // A real kiosk would show a fallback screen and reload the page a few minutes later.
+            onGiveUp: ({ attempts }) => status(`gave up after ${attempts} restarts`),
+          },
+        }).catch((err) => status(`couldn't connect (${err.code || err.message})`));
+      };
+
+      $("stop").onclick = () => {
+        stop.abort();
+        status("stopped");
+      };
+
+      run().catch((err) => status(`error: ${err.message}`));
+    </script>
+  </body>
+</html>

@@ -1,13 +1,16 @@
 import { createLiveApi, DEFAULT_API_BASE_URL, type LiveApi } from "./api";
+import { hasLiveVideo } from "./camera";
 import { TryItOnLiveError } from "./errors";
 import { showAiDisclosure } from "./disclosure";
 import type { MediaConnection, MediaConnector } from "./media";
-import { connectProvider, LIVE_PROVIDERS } from "./providers";
+import { connectProvider, LIVE_PROVIDERS, normalizeConnection } from "./providers";
+import { connectWithAutoRestart } from "./restart";
 import { VIDU_SDK_PATH } from "./vidu";
 import type {
   ConnectOptions,
   EditInput,
   GarmentInput,
+  IkawnConnection,
   LiveConnection,
   LiveEndReason,
   LiveEndResult,
@@ -16,6 +19,7 @@ import type {
   LiveStartResponse,
   LiveStatus,
   StreamInput,
+  ViduConnection,
 } from "./types";
 
 // Session engine: camera → WebRTC to the media provider → prepaid billing heartbeats every `secondsPerCredit`
@@ -65,18 +69,18 @@ export const openCamera = async (): Promise<MediaStream> => {
   }
 };
 
-// iOS ends the camera while the page is hidden and doesn't restart it: a stream whose video track ended sends black.
-const hasLiveVideo = (stream: MediaStream | undefined) => stream?.getVideoTracks?.()[0]?.readyState === "live";
+// The primary stream joins with its RTC channel, the backup with the session our backend created. A provider this
+// version doesn't know passes: its connector then fails and the session ends unbilled. Takes either response shape.
+const hasMediaCredentials = (connection: LiveConnection | undefined) => {
+  if (!connection)
+    return false;
+  const c = normalizeConnection(connection);
+  if (c.provider === "primary")
+    return !!(c.stream as ViduConnection | undefined)?.rtc?.token;
+  if (c.provider === "backup")
+    return !!(c.stream as IkawnConnection | undefined)?.session;
 
-// Vidu streams with its RTC channel, iKawn with the session our backend created. A provider this version doesn't
-// know passes: its connector then fails and the session ends unbilled.
-const hasMediaCredentials = (c: LiveConnection | undefined) => {
-  if (c?.provider === "vidu")
-    return !!c.vidu?.rtc?.token;
-  if (c?.provider === "ikawn")
-    return !!c.ikawn?.session;
-
-  return !!c?.provider;
+  return !!c.provider;
 };
 
 const assertStart = (start: LiveStartResponse) => {
@@ -154,11 +158,11 @@ export class LiveTryOnSession {
     this.secondsLeft = start.secondsLeft;
     this.secondsPerCredit = start.secondsPerCredit;
     this.startedAt = deps.now();
-    this.connection = start.connection;
+    this.connection = normalizeConnection(start.connection);
     this.garmentId = start.garment?.id || null;
   }
 
-  /** Who streams it: "vidu" (the primary stream), or "ikawn" (the backup: started on it, or switched to it). */
+  /** Who streams it: "primary", or "backup" (started on it, or switched to it). */
   get provider(): string {
     return this.connection.provider;
   }
@@ -197,16 +201,16 @@ export class LiveTryOnSession {
 
   // Connect this.connection's media; settles open()'s promise.
   private connectMedia(resolve: (s: this) => void, reject: (e: Error) => void) {
-    const { provider, model, token, vidu, ikawn } = this.connection;
+    const { provider, model, token, stream } = this.connection;
+    const backupSdkUrl = this.opts.backupSdkUrl || this.opts.ikawnSdkUrl;
     try {
       this.media = this.deps.connectMedia({
         provider,
         model,
         token,
-        ...(vidu && { vidu }),
-        ...(ikawn && { ikawn }),
-        viduSdkUrl: this.opts.viduSdkUrl || defaultViduSdkUrl(this.opts.apiBaseUrl || DEFAULT_API_BASE_URL),
-        ...(this.opts.ikawnSdkUrl && { ikawnSdkUrl: this.opts.ikawnSdkUrl }),
+        ...(stream && { stream }),
+        viduSdkUrl: this.opts.primarySdkUrl || this.opts.viduSdkUrl || defaultViduSdkUrl(this.opts.apiBaseUrl || DEFAULT_API_BASE_URL),
+        ...(backupSdkUrl && { ikawnSdkUrl: backupSdkUrl }),
         camera: this.camera as MediaStream,
         input: this.input as StreamInput,
         ...(this.opts.connectTimeoutMs != null && { connectTimeoutMs: this.opts.connectTimeoutMs }),
@@ -251,7 +255,7 @@ export class LiveTryOnSession {
       this.deps.api.switchGarment(garmentId).catch(() => {});
   }
 
-  // Asked even without `connection.backup`: a server that started the session for an older client still switches it
+  // Asked even without `connection.failover`: a server that started the session for an older client still switches it
   // when this device says it plays the backup.
   private canFailOver(): boolean {
     return !this.failedOver && (!!this.garmentId || this.isEdit) && !this.isEnded;
@@ -268,12 +272,12 @@ export class LiveTryOnSession {
     try {
       if (this.isEdit) {
         const moved = await this.deps.api.failoverEdit(LIVE_PROVIDERS);
-        connection = moved.connection;
+        connection = normalizeConnection(moved.connection);
         // A prompt that changed meanwhile is newer than the one the server reopened on.
         if (this.editVersion === editVersion)
           this.input = moved.edit;
       } else
-        connection = await this.deps.api.failover(garmentId, LIVE_PROVIDERS);
+        connection = normalizeConnection(await this.deps.api.failover(garmentId, LIVE_PROVIDERS));
     } catch (err: any) {
       // No backup after all: report the stream's failure, or the backup being full.
       const error = err?.apiName === "LiveTryonBusy" ? new TryItOnLiveError("busy", "The live service is at capacity. Try again in a moment.") : streamError;
@@ -498,6 +502,9 @@ export class LiveTryOnSession {
  *   const live = await connectLiveTryOn(start, { onStream: (s) => (video.srcObject = s), onEnd: console.log });
  *   await live.switchGarment(otherGarmentId);
  *   await live.end();
+ *
+ * With `autoRestart`, a session that ends with a failure is followed by a new one from `autoRestart.getStart`
+ * (see `AutoRestartOptions`). The first connect still resolves or rejects as above.
  */
 export function connectLiveTryOn(
   start: LiveStartResponse,
@@ -505,16 +512,26 @@ export function connectLiveTryOn(
   deps: Partial<SessionDeps> = {},
 ): Promise<LiveTryOnSession> {
   assertStart(start);
-  const session = new LiveTryOnSession(start, opts, {
-    api:
-      deps.api ||
-      createLiveApi({ baseUrl: opts.apiBaseUrl || DEFAULT_API_BASE_URL, sessionId: start.session.id, secret: start.clientSecret }),
-    connectMedia: deps.connectMedia || connectProvider,
-    getCamera: deps.getCamera || openCamera,
-    pageEvents: deps.pageEvents !== undefined ? deps.pageEvents : typeof window !== "undefined" ? window : null,
-    visibility: deps.visibility !== undefined ? deps.visibility : typeof document !== "undefined" ? document : null,
-    now: deps.now || (() => Date.now()),
-  });
+  if (opts.autoRestart)
+    return connectWithAutoRestart(start, opts, {
+      // Each session talks to the API with its own id and secret.
+      createSession: (next, nextOpts, getCamera) => new LiveTryOnSession(next, nextOpts, resolveDeps(next, nextOpts, { ...deps, getCamera })),
+      getCamera: deps.getCamera || openCamera,
+      now: deps.now || (() => Date.now()),
+    });
+
+  const session = new LiveTryOnSession(start, opts, resolveDeps(start, opts, deps));
 
   return session.open();
 }
+
+const resolveDeps = (start: LiveStartResponse, opts: ConnectOptions, deps: Partial<SessionDeps>): SessionDeps => ({
+  api:
+    deps.api ||
+    createLiveApi({ baseUrl: opts.apiBaseUrl || DEFAULT_API_BASE_URL, sessionId: start.session.id, secret: start.clientSecret }),
+  connectMedia: deps.connectMedia || connectProvider,
+  getCamera: deps.getCamera || openCamera,
+  pageEvents: deps.pageEvents !== undefined ? deps.pageEvents : typeof window !== "undefined" ? window : null,
+  visibility: deps.visibility !== undefined ? deps.visibility : typeof document !== "undefined" ? document : null,
+  now: deps.now || (() => Date.now()),
+});

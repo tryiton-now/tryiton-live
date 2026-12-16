@@ -3,6 +3,7 @@
 //
 //   TRYITON_API_KEY=... node examples/basic/server.mjs
 //   open http://localhost:5173
+//   open http://localhost:5173/kiosk.html?garment=https://…/product.jpg   (unattended screen with auto-restart)
 //
 // TRYITON_API_BASE defaults to production (https://tryiton.now/api/v1).
 import { createServer } from "node:http";
@@ -61,8 +62,8 @@ createServer(async (req, res) => {
       const r = await tryiton("POST", "/live/sessions", {
         garment_id: garmentId,
         end_user_id: "demo-visitor",
-        // What this client (tryiton-live 0.5+, its LIVE_PROVIDERS) plays: the primary stream, then the backup.
-        providers: ["vidu", "ikawn"],
+        // What this client (tryiton-live 0.7+, its LIVE_PROVIDERS) plays: the primary stream, then the backup.
+        providers: ["primary", "backup"],
         // Optional cap for testing (LIVE_MAX_SECONDS=20); the account's default otherwise.
         ...(process.env.LIVE_MAX_SECONDS && { max_seconds: Number(process.env.LIVE_MAX_SECONDS) }),
         // Locks the media token to this page's origin (LOCK_ORIGIN=false to skip, for debugging).
@@ -74,11 +75,11 @@ createServer(async (req, res) => {
     if (req.method === "GET") {
       const pathname = req.url.split("?")[0];
       const path = pathname === "/" ? "/index.html" : pathname;
-      if (!/^\/(index\.html|vendor\/(tryiton-live|frame-metadata-worker)\.js)$/.test(path))
+      if (!/^\/(index\.html|kiosk\.html|vendor\/(tryiton-live|frame-metadata-worker)\.js)$/.test(path))
         return send(res, 404, { ok: false });
       const body = await readFile(join(ROOT, path));
       res.writeHead(200, { "Content-Type": TYPES[extname(path)] || "application/octet-stream" });
-      return res.end(path === "/index.html" ? body.toString().replace("__API_BASE__", API_BASE) : body);
+      return res.end(extname(path) === ".html" ? body.toString().replace("__API_BASE__", API_BASE) : body);
     }
 
     send(res, 404, { ok: false });

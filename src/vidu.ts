@@ -1,4 +1,5 @@
 import { onVideoFlowing, type MediaConnector } from "./media";
+import type { ViduConnection } from "./types";
 
 // The Vidu S2 connector (TryItOn's primary live stream). Media goes over Alibaba Cloud RTC: the
 // device publishes its own camera track into Vidu's channel and plays the render user's edited video. TryItOn's
@@ -62,7 +63,7 @@ const releaseEngine = (engine: any) => Promise.resolve(engine.destroy()).catch((
  * so `send` does nothing here.
  */
 export const connectVidu: MediaConnector = (opts) => {
-  const vidu = opts.vidu;
+  const vidu = (opts.stream as ViduConnection | undefined) || opts.vidu;
   let engine: any = null;
   let closed = false;
   let attached = false;
