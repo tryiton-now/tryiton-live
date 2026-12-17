@@ -105,7 +105,8 @@ the count. The camera stays open between sessions. A failed first connect still 
 
 - **Billing.** 1 credit buys 5 seconds by default, counted from the first try-on frame. The SDK sends the billing
   heartbeat for you. A stream that fails to connect gets its credit back, up to 5 a day.
-  [Billing rules](https://docs.tryiton.now/docs/concepts/live-tryon-billing).
+  [Billing rules](https://docs.tryiton.now/docs/concepts/live-tryon-billing). Bigger credit packs cost less per
+  credit: see the [volume rates](https://docs.tryiton.now/docs/concepts/credits-and-pricing#volume-rates).
 - **Backup stream.** If the primary stream fails before the first frame, the SDK moves the same session to the backup
   and connects again. `onFailover` tells you. Your server can also opt in to starting on the backup.
   [Backup stream](https://docs.tryiton.now/docs/api-reference/live-sessions#backup-stream).
