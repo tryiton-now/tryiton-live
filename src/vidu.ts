@@ -12,6 +12,14 @@ export const VIDU_SDK_PATH = "/vendor/aliyun-rtc-sdk-7.1.9.js";
 export const VIDU_CONNECT_TIMEOUT_MS = 30 * 1000;
 // Remote subscribe state "subscribed" in the Aliyun SDK.
 const SUBSCRIBED = 3;
+// Publish state "published" in the Aliyun SDK.
+const PUBLISHED = 3;
+// A join that can't reach the engine's signaling server is often a blip. One more try on a fresh engine, soon enough
+// to stay well inside the ~15 s Vidu waits for camera video.
+const SIGNALING_RETRY_DELAY_MS = 1000;
+
+/** The engine's own text for a join that never reached its signaling server ("... Signaling connect failed."). */
+export const isSignalingFailure = (err: unknown): boolean => /signal/i.test((err as { message?: string } | null)?.message || "");
 
 type AliRtcEngineClass = { getInstance(): any };
 
@@ -73,13 +81,27 @@ export const connectVidu: MediaConnector = (opts) => {
   // A clone: leaving the channel may stop the track the SDK holds, and the page's own preview keeps its camera.
   const sentTrack = opts.camera.getVideoTracks?.()[0]?.clone() || null;
 
+  const bind = (e: any) => {
+    e.on("videoSubscribeStateChanged", onSubscribe);
+    e.on("remoteUserOffLineNotify", onRemoteOffline);
+    e.on("remoteUserOnLineNotify", onRemoteOnline);
+    e.on("videoPublishStateChanged", onPublish);
+    e.on("bye", onBye);
+  };
+
+  const unbind = (e: any) => {
+    e.off?.("videoSubscribeStateChanged", onSubscribe);
+    e.off?.("remoteUserOffLineNotify", onRemoteOffline);
+    e.off?.("remoteUserOnLineNotify", onRemoteOnline);
+    e.off?.("videoPublishStateChanged", onPublish);
+    e.off?.("bye", onBye);
+  };
+
   const teardown = () => {
     clearTimeout(noVideoTimer);
     cancelFlowWait();
     if (engine) {
-      engine.off?.("videoSubscribeStateChanged", onSubscribe);
-      engine.off?.("remoteUserOffLineNotify", onRemoteOffline);
-      engine.off?.("bye", onBye);
+      unbind(engine);
       void releaseEngine(engine);
     }
 
@@ -97,10 +119,23 @@ export const connectVidu: MediaConnector = (opts) => {
   // No edited frame in time: fail unbilled (the session ends as never streamed, so its hold is returned).
   const noVideoTimer = setTimeout(() => fail("No video from the live service. Please try again."), opts.connectTimeoutMs ?? VIDU_CONNECT_TIMEOUT_MS);
 
+  // The render user joining the channel, and our camera actually going out: what tells a dead upload from a render
+  // that never came.
+  function onRemoteOnline(uid: string) {
+    if (uid === vidu?.renderUid)
+      opts.onStage?.("render_joined");
+  }
+
+  function onPublish(_oldState: number, newState: number) {
+    if (newState === PUBLISHED)
+      opts.onStage?.("camera_published");
+  }
+
   async function onSubscribe(uid: string, _oldState: number, newState: number) {
     if (closed || attached || uid !== vidu?.renderUid || newState !== SUBSCRIBED)
       return;
     attached = true;
+    opts.onStage?.("video_subscribed");
     const track = await remoteTrackOf(engine, uid);
     if (closed)
       return;
@@ -114,6 +149,7 @@ export const connectVidu: MediaConnector = (opts) => {
         return;
       reported = true;
       clearTimeout(noVideoTimer);
+      opts.onStage?.("first_frame");
       opts.onConnected();
     });
   }
@@ -129,6 +165,18 @@ export const connectVidu: MediaConnector = (opts) => {
     fail("Live connection closed");
   }
 
+  // A fresh engine, listening, joined to the channel.
+  const joinWith = async (AliRtcEngine: AliRtcEngineClass, channel: ViduConnection) => {
+    engine = AliRtcEngine.getInstance();
+    bind(engine);
+    await engine.setChannelProfile("communication");
+    engine.setAudioOnlyMode(false);
+    engine.setDefaultSubscribeAllRemoteAudioStreams(false);
+    engine.setDefaultSubscribeAllRemoteVideoStreams(true);
+    await engine.setCameraCapturerConfiguration({ width: 1280, height: 720, frameRate: 24 });
+    await engine.joinChannel(channel.rtc.token, channel.rtc.userId);
+  };
+
   (async () => {
     if (!vidu?.rtc?.token || !vidu.renderUid)
       throw new Error("The live connection is missing its Vidu channel.");
@@ -139,25 +187,35 @@ export const connectVidu: MediaConnector = (opts) => {
     const AliRtcEngine = await loadAliRtc(opts.viduSdkUrl);
     if (closed)
       return;
-    engine = AliRtcEngine.getInstance();
-    engine.on("videoSubscribeStateChanged", onSubscribe);
-    engine.on("remoteUserOffLineNotify", onRemoteOffline);
-    engine.on("bye", onBye);
-
-    await engine.setChannelProfile("communication");
-    engine.setAudioOnlyMode(false);
-    engine.setDefaultSubscribeAllRemoteAudioStreams(false);
-    engine.setDefaultSubscribeAllRemoteVideoStreams(true);
-    await engine.setCameraCapturerConfiguration({ width: 1280, height: 720, frameRate: 24 });
-    await engine.joinChannel(vidu.rtc.token, vidu.rtc.userId);
+    opts.onStage?.("engine_loaded");
+    try {
+      await joinWith(AliRtcEngine, vidu);
+    } catch (err) {
+      if (closed || !isSignalingFailure(err))
+        throw err;
+      // Drop the engine that couldn't signal (getInstance is a singleton, so it must be destroyed first) and try once
+      // more on a fresh one. `engine` is cleared so a close during the wait has nothing left to release.
+      const failed = engine;
+      engine = null;
+      unbind(failed);
+      await releaseEngine(failed);
+      opts.log?.("join retry", (err as Error).message);
+      opts.onStage?.("join_retry");
+      await new Promise((resolve) => setTimeout(resolve, SIGNALING_RETRY_DELAY_MS));
+      if (closed)
+        return;
+      await joinWith(AliRtcEngine, vidu);
+    }
     opts.log?.("connection", "joined");
     // Closed while joining: teardown's release ran before the join landed.
     if (closed)
       return void releaseEngine(engine);
+    opts.onStage?.("joined");
     await engine.publishLocalAudioStream(false).catch(() => {});
     // Our own track in, so the engine never opens the camera itself.
     await engine.switchCamera(undefined, sentTrack);
     await engine.publishLocalVideoStream(true);
+    opts.onStage?.("camera_sent");
     opts.log?.("connection", "publishing");
   })().catch((err) => fail(err?.message || "Live connection failed"));
 

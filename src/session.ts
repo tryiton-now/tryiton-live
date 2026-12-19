@@ -3,9 +3,10 @@ import { hasLiveVideo } from "./camera";
 import { TryItOnLiveError } from "./errors";
 import { showAiDisclosure } from "./disclosure";
 import type { MediaConnection, MediaConnector } from "./media";
+import { defaultViduSdkUrl, preloadLive, type PreloadOptions } from "./preload";
 import { connectProvider, LIVE_PROVIDERS, normalizeConnection } from "./providers";
 import { connectWithAutoRestart } from "./restart";
-import { VIDU_SDK_PATH } from "./vidu";
+import { createConnectTrail, type ConnectTrail } from "./trail";
 import type {
   ConnectOptions,
   EditInput,
@@ -50,6 +51,8 @@ export interface SessionDeps {
   /** The document, for `visibilitychange` (ends the stream when the page is hidden); null outside a browser. */
   visibility?: Pick<Document, "addEventListener" | "removeEventListener" | "visibilityState"> | null;
   now: () => number;
+  /** Start loading the streams' players (default: `preloadLive`). Tests pass a fake. */
+  preload?: (opts: PreloadOptions) => void;
 }
 
 /**
@@ -88,16 +91,6 @@ const assertStart = (start: LiveStartResponse) => {
     throw new TypeError("connectLiveTryOn needs the full response of POST /api/v1/live/sessions (session, clientSecret, connection).");
 };
 
-// The Vidu engine script ships with TryItOn's site: the API's origin. A relative or bad base URL resolves against
-// the page, and failing that leaves it unset (connectVidu then fails with a clear message).
-const defaultViduSdkUrl = (apiBaseUrl: string): string | undefined => {
-  try {
-    return new URL(VIDU_SDK_PATH, new URL(apiBaseUrl, typeof location !== "undefined" ? location.href : undefined)).href;
-  } catch {
-    return undefined;
-  }
-};
-
 export class LiveTryOnSession {
   readonly sessionId: string;
   status: LiveStatus = "connecting";
@@ -108,6 +101,8 @@ export class LiveTryOnSession {
   private readonly deps: SessionDeps;
   private readonly startedAt: number;
   private readonly secondsPerCredit: number;
+  // The steps of the current connect attempt (a failover starts a new one), sent when a stream fails to connect.
+  private trail: ConnectTrail;
   private connection: LiveConnection;
   // The garment on screen, which a failover hands to the other provider.
   private garmentId: string | null;
@@ -158,6 +153,7 @@ export class LiveTryOnSession {
     this.secondsLeft = start.secondsLeft;
     this.secondsPerCredit = start.secondsPerCredit;
     this.startedAt = deps.now();
+    this.trail = createConnectTrail(deps.now);
     this.connection = normalizeConnection(start.connection);
     this.garmentId = start.garment?.id || null;
   }
@@ -176,6 +172,9 @@ export class LiveTryOnSession {
     this.deps.pageEvents?.addEventListener("pagehide", this.onPageHide);
     if (this.opts.endWhenHidden !== false)
       this.deps.visibility?.addEventListener("visibilitychange", this.onVisibility);
+    // Not awaited: the download runs while the garment loads and the camera opens, which is the time the primary
+    // stream's clock is already running.
+    this.preloadPlayers();
 
     try {
       this.input = this.start.edit || (await this.firstGarmentInput());
@@ -199,10 +198,24 @@ export class LiveTryOnSession {
     return new Promise((resolve, reject) => this.connectMedia(resolve, reject));
   }
 
+  // Start loading the players this session may stream on: its own, and the backup when the server says it may switch.
+  private preloadPlayers() {
+    const { provider, failover } = this.connection;
+    this.deps.preload?.({
+      primary: provider === "primary",
+      backup: provider === "backup" || failover === "backup",
+      apiBaseUrl: this.opts.apiBaseUrl,
+      primarySdkUrl: this.opts.primarySdkUrl || this.opts.viduSdkUrl,
+      backupSdkUrl: this.opts.backupSdkUrl || this.opts.ikawnSdkUrl,
+    });
+  }
+
   // Connect this.connection's media; settles open()'s promise.
   private connectMedia(resolve: (s: this) => void, reject: (e: Error) => void) {
     const { provider, model, token, stream } = this.connection;
     const backupSdkUrl = this.opts.backupSdkUrl || this.opts.ikawnSdkUrl;
+    // A new attempt, a new trail: the failed one went to the server with its failover.
+    const trail = (this.trail = createConnectTrail(this.deps.now));
     try {
       this.media = this.deps.connectMedia({
         provider,
@@ -214,6 +227,7 @@ export class LiveTryOnSession {
         camera: this.camera as MediaStream,
         input: this.input as StreamInput,
         ...(this.opts.connectTimeoutMs != null && { connectTimeoutMs: this.opts.connectTimeoutMs }),
+        onStage: (step) => trail.add(step),
         onRemoteStream: (stream) => this.opts.onStream?.(stream),
         // Serialized so the details survive log collectors that don't expand objects.
         ...(this.opts.debug && {
@@ -268,16 +282,18 @@ export class LiveTryOnSession {
     this.media = null;
     const garmentId = this.garmentId as string;
     const editVersion = this.editVersion;
+    // Why and how far the failed stream got: the server logs it (it only sees that no frame came).
+    const report = { error: streamError.message, trail: this.trail.text() };
     let connection: LiveConnection;
     try {
       if (this.isEdit) {
-        const moved = await this.deps.api.failoverEdit(LIVE_PROVIDERS);
+        const moved = await this.deps.api.failoverEdit(LIVE_PROVIDERS, report);
         connection = normalizeConnection(moved.connection);
         // A prompt that changed meanwhile is newer than the one the server reopened on.
         if (this.editVersion === editVersion)
           this.input = moved.edit;
       } else
-        connection = normalizeConnection(await this.deps.api.failover(garmentId, LIVE_PROVIDERS));
+        connection = normalizeConnection(await this.deps.api.failover(garmentId, LIVE_PROVIDERS, report));
     } catch (err: any) {
       // No backup after all: report the stream's failure, or the backup being full.
       const error = err?.apiName === "LiveTryonBusy" ? new TryItOnLiveError("busy", "The live service is at capacity. Try again in a moment.") : streamError;
@@ -467,6 +483,7 @@ export class LiveTryOnSession {
             connected: this.connected,
             ...(this.connectMs != null && { connect_ms: this.connectMs }),
             ...(error && { error: error.message.slice(0, 300) }),
+            ...this.trailBody(),
           });
         } catch {
           // Best-effort: the server's stale-session sweeper settles it.
@@ -480,13 +497,25 @@ export class LiveTryOnSession {
     return this.ended;
   }
 
+  // The connect steps, for a session that never streamed (the server keeps them to tell where it got stuck).
+  private trailBody(): { trail?: string } {
+    const trail = this.connected ? "" : this.trail.text();
+
+    return trail ? { trail } : {};
+  }
+
   // The page is going away: no awaiting, a keepalive request instead.
   private unload() {
     if (this.ended)
       return;
     this.teardown();
     this.setStatus("ended");
-    this.deps.api.endOnUnload({ reason: "unload", connected: this.connected, ...(this.connectMs != null && { connect_ms: this.connectMs }) });
+    this.deps.api.endOnUnload({
+      reason: "unload",
+      connected: this.connected,
+      ...(this.connectMs != null && { connect_ms: this.connectMs }),
+      ...this.trailBody(),
+    });
     const result: LiveEndResult = { reason: "unload", session: null, error: null };
     this.ended = Promise.resolve(result);
     this.opts.onEnd?.(result);
@@ -534,4 +563,5 @@ const resolveDeps = (start: LiveStartResponse, opts: ConnectOptions, deps: Parti
   pageEvents: deps.pageEvents !== undefined ? deps.pageEvents : typeof window !== "undefined" ? window : null,
   visibility: deps.visibility !== undefined ? deps.visibility : typeof document !== "undefined" ? document : null,
   now: deps.now || (() => Date.now()),
+  preload: deps.preload || preloadLive,
 });

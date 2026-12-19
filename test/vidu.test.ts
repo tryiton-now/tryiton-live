@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { connectVidu } from "../src/vidu";
+import { connectVidu, isSignalingFailure } from "../src/vidu";
 import { connectProvider } from "../src/providers";
 
 // Fake Alibaba Cloud RTC engine: the test fires its events.
@@ -155,5 +155,104 @@ describe("connectProvider", () => {
     await joined();
 
     expect(engine.joinChannel).toHaveBeenCalledWith("rtc-token", "device-1");
+  });
+});
+
+const SIGNALING = "signal error: code - -1; description - Signaling connect failed.";
+
+// Each getInstance() hands out the next engine, like a destroyed singleton being created again.
+const engineQueue = (...engines: any[]) => {
+  const queue = [...engines];
+  vi.stubGlobal("window", { AliRtcEngine: { getInstance: vi.fn(() => queue.shift()) } });
+};
+const failingJoin = (message = SIGNALING) => {
+  const e = makeEngine();
+  e.joinChannel = vi.fn(async () => {
+    throw new Error(message);
+  });
+  return e;
+};
+
+describe("a join that can't reach the signaling server", () => {
+  it("tries once more on a fresh engine, and the session never sees the first failure", async () => {
+    const first = failingJoin();
+    const second = makeEngine();
+    engine = second;
+    engineQueue(first, second);
+    const steps: string[] = [];
+    const { calls } = open({ onStage: (step: string) => steps.push(step) });
+
+    await vi.advanceTimersByTimeAsync(1000);
+    await joined();
+
+    expect(first.destroy).toHaveBeenCalledTimes(1);
+    expect(first.off).toHaveBeenCalled();
+    expect(second.joinChannel).toHaveBeenCalledWith("rtc-token", "device-1");
+    expect(calls.failures).toEqual([]);
+    expect(steps).toEqual(["engine_loaded", "join_retry", "joined", "camera_sent"]);
+  });
+
+  it("fails, once, when the second try can't signal either", async () => {
+    const first = failingJoin();
+    const second = failingJoin();
+    engineQueue(first, second);
+    const { calls } = open();
+
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.waitFor(() => expect(calls.failures).toEqual([SIGNALING]));
+
+    expect(first.destroy).toHaveBeenCalledTimes(1);
+    expect(second.destroy).toHaveBeenCalledTimes(1);
+    expect(sent.stop).toHaveBeenCalled();
+  });
+
+  it("does not retry any other failure", async () => {
+    const only = failingJoin("token expired");
+    engineQueue(only, makeEngine());
+    const { calls } = open();
+
+    await vi.waitFor(() => expect(calls.failures).toEqual(["token expired"]));
+
+    expect((window as any).AliRtcEngine.getInstance).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not join again when the session is closed during the wait", async () => {
+    const first = failingJoin();
+    const second = makeEngine();
+    engineQueue(first, second);
+    const { conn, calls } = open();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(first.destroy).toHaveBeenCalledTimes(1);
+
+    conn.close();
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(second.joinChannel).not.toHaveBeenCalled();
+    expect(first.destroy).toHaveBeenCalledTimes(1);
+    expect(calls.failures).toEqual([]);
+  });
+
+  it("recognizes the engine's signaling text and nothing else", () => {
+    expect(isSignalingFailure(new Error(SIGNALING))).toBe(true);
+    expect(isSignalingFailure(new Error("token expired"))).toBe(false);
+    expect(isSignalingFailure(undefined)).toBe(false);
+    expect(isSignalingFailure("Signaling connect failed")).toBe(false);
+  });
+});
+
+describe("the connect steps", () => {
+  it("reports the render user, the camera going out and the first frame", async () => {
+    const steps: string[] = [];
+    open({ onStage: (step: string) => steps.push(step) });
+    await joined();
+
+    engine.handlers.remoteUserOnLineNotify("someone-else");
+    engine.handlers.remoteUserOnLineNotify("render-1");
+    engine.handlers.videoPublishStateChanged(1, 2);
+    engine.handlers.videoPublishStateChanged(2, 3);
+    await engine.handlers.videoSubscribeStateChanged("render-1", 0, 3);
+    remote.firstFrame();
+
+    expect(steps).toEqual(["engine_loaded", "joined", "camera_sent", "render_joined", "camera_published", "video_subscribed", "first_frame"]);
   });
 });
