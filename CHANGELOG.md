@@ -3,6 +3,23 @@
 All notable changes to `tryiton-live` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `preloadLive()` downloads the players before a session needs them. Call it when your page loads. `connectLiveTryOn`
+  now also starts the download as soon as it is called, in parallel with the camera and the garment, instead of after
+  them.
+- A failover tells the server why the stream failed and how far it got, and an end that never streamed sends the same
+  steps. Both are optional diagnostics. Nothing in your integration changes.
+
+### Fixed
+
+- The backup stream now works on older browsers and older Android WebViews that lack `AbortSignal.timeout` and
+  `AbortSignal.any`. It used to fail at once there, so a session whose primary stream failed had no backup.
+- A primary stream that cannot reach its signaling server is tried once more on a fresh connection before the session
+  switches to the backup.
+
 ## [0.7.0] - 2026-12-16
 
 ### Added

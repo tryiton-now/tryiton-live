@@ -267,7 +267,7 @@ describe("the backup stream", () => {
     const pending = connectLiveTryOn(withBackup(), {}, { api, connectMedia: picky, getCamera: async () => camera(), pageEvents: null, now: () => Date.now() });
     await vi.waitFor(() => expect(media).toBeDefined());
 
-    expect(api.failover).toHaveBeenCalledWith("g1", ["primary", "backup"]);
+    expect(api.failover).toHaveBeenCalledWith("g1", ["primary", "backup"], expect.any(Object));
     expect(media!.opts.provider).toBe("backup");
     expect(calls.end).toHaveLength(0);
     media!.opts.onConnected();
@@ -284,7 +284,7 @@ describe("the backup stream", () => {
     primaryFails();
     await vi.waitFor(() => expect(medias).toHaveLength(2));
 
-    expect(api.failover).toHaveBeenCalledWith("g1", ["primary", "backup"]);
+    expect(api.failover).toHaveBeenCalledWith("g1", ["primary", "backup"], expect.any(Object));
     expect(medias[1].opts).toMatchObject({ provider: "backup", token: null, stream: IKAWN_CONNECTION.ikawn, input: INPUT });
     expect(onFailover).toHaveBeenCalledWith(expect.objectContaining({ from: "primary", to: "backup" }));
     expect(calls.end).toHaveLength(0);
@@ -308,7 +308,7 @@ describe("the backup stream", () => {
     primaryFails();
     await vi.waitFor(() => expect(medias).toHaveLength(2));
 
-    expect(api.failover).toHaveBeenCalledWith("g2", ["primary", "backup"]);
+    expect(api.failover).toHaveBeenCalledWith("g2", ["primary", "backup"], expect.any(Object));
     expect(medias[1].opts.input.prompt).toBe("g2");
     medias[1].opts.onConnected();
     await pending;
@@ -330,7 +330,7 @@ describe("the backup stream", () => {
     const switching = session.switchGarment("g2"); // the server answers after the failover
     primaryFails();
     await vi.waitFor(() => expect(medias).toHaveLength(2));
-    expect(api.failover).toHaveBeenCalledWith("g1", ["primary", "backup"]);
+    expect(api.failover).toHaveBeenCalledWith("g1", ["primary", "backup"], expect.any(Object));
     finishSwitch!();
     await switching;
 
@@ -449,7 +449,7 @@ describe("the backup stream", () => {
     await vi.waitFor(() => expect(media).toBeDefined());
     media.opts.onFailure(new Error("no frame"), { busy: false });
     await vi.waitFor(() => expect(medias).toHaveLength(2));
-    expect(api.failover).toHaveBeenCalledWith("g1", ["primary", "backup"]);
+    expect(api.failover).toHaveBeenCalledWith("g1", ["primary", "backup"], expect.any(Object));
     expect(medias[1].opts).toMatchObject({ provider: "backup", stream: BACKUP_CONNECTION.stream });
     expect(onFailover).toHaveBeenCalledWith(expect.objectContaining({ from: "primary", to: "backup" }));
     medias[1].opts.onConnected();
@@ -572,5 +572,167 @@ describe("realtime editing", () => {
     expect(medias[1].opts.input).toEqual(newer);
     medias[1].opts.onConnected();
     await opened;
+  });
+});
+
+describe("preloading the players", () => {
+  const connectWith = (preload: (opts: any) => void, start = startResponse(), getCamera: () => Promise<MediaStream> = async () => camera()) => {
+    const { api } = fakeApi();
+    return connectLiveTryOn(start, { apiBaseUrl: "https://api.test/api/v1", backupSdkUrl: "https://cdn.test/backup.js" }, { api, connectMedia, getCamera, pageEvents: null, preload });
+  };
+
+  it("starts loading before the camera opens, so the download runs while the permission prompt is up", async () => {
+    const preload = vi.fn();
+    const getCamera = vi.fn(async () => {
+      expect(preload).toHaveBeenCalledTimes(1);
+      return camera();
+    });
+    const pending = connectWith(preload, startResponse({ connection: PRIMARY_CONNECTION }), getCamera);
+    await vi.waitFor(() => expect(media).toBeDefined());
+    media.opts.onConnected();
+    await pending;
+
+    expect(getCamera).toHaveBeenCalled();
+    expect(preload).toHaveBeenCalledWith({
+      primary: true,
+      backup: true,
+      apiBaseUrl: "https://api.test/api/v1",
+      primarySdkUrl: undefined,
+      backupSdkUrl: "https://cdn.test/backup.js",
+    });
+  });
+
+  it("skips the backup's player when the server says there is no backup", async () => {
+    const preload = vi.fn();
+    const pending = connectWith(preload, startResponse({ connection: { ...PRIMARY_CONNECTION, failover: null } }));
+    await vi.waitFor(() => expect(media).toBeDefined());
+    media.opts.onConnected();
+    await pending;
+
+    expect(preload).toHaveBeenCalledWith(expect.objectContaining({ primary: true, backup: false }));
+  });
+
+  it("loads only the backup's player for a session that starts on it", async () => {
+    const preload = vi.fn();
+    const pending = connectWith(preload, startResponse({ connection: BACKUP_CONNECTION }));
+    await vi.waitFor(() => expect(media).toBeDefined());
+    media.opts.onConnected();
+    await pending;
+
+    expect(preload).toHaveBeenCalledWith(expect.objectContaining({ primary: false, backup: true }));
+  });
+});
+
+describe("what a failed connect tells the server", () => {
+  it("sends the failure and the steps it reached with the failover", async () => {
+    const { api } = fakeApi();
+    const pending = connect(api, {}, startResponse({ connection: PRIMARY_CONNECTION }));
+    await vi.waitFor(() => expect(media).toBeDefined());
+    medias[0].opts.onStage?.("engine_loaded");
+    medias[0].opts.onStage?.("joined");
+
+    medias[0].opts.onFailure(new Error("No video from the live service. Please try again."), { busy: false });
+    await vi.waitFor(() => expect(medias).toHaveLength(2));
+
+    expect(api.failover).toHaveBeenCalledWith("g1", ["primary", "backup"], {
+      error: "No video from the live service. Please try again.",
+      trail: expect.stringMatching(/^engine_loaded@\d+\.\d joined@\d+\.\d$/),
+    });
+    medias[1].opts.onConnected();
+    await pending;
+  });
+
+  it("starts the backup's trail from scratch", async () => {
+    const { api, calls } = fakeApi();
+    const pending = connect(api, {}, startResponse({ connection: PRIMARY_CONNECTION }));
+    await vi.waitFor(() => expect(media).toBeDefined());
+    medias[0].opts.onStage?.("joined");
+    medias[0].opts.onFailure(new Error("no frame"), { busy: false });
+    await vi.waitFor(() => expect(medias).toHaveLength(2));
+
+    medias[1].opts.onStage?.("sdk_loaded");
+    medias[1].opts.onFailure(new Error("backup failed"), { busy: false });
+    await expect(pending).rejects.toBeDefined();
+
+    expect((calls.end[0] as any).trail).toMatch(/^sdk_loaded@\d+\.\d$/);
+  });
+
+  it("ends a session that never streamed with the steps it reached", async () => {
+    const refused = Object.assign(new Error("No backup"), { apiName: "LiveFailoverRefused" });
+    const { api, calls } = fakeApi({ failover: vi.fn(async () => Promise.reject(refused)) });
+    const pending = connect(api);
+    await vi.waitFor(() => expect(media).toBeDefined());
+    media.opts.onStage?.("engine_loaded");
+
+    media.opts.onFailure(new Error("Signaling connect failed."), { busy: false });
+
+    await expect(pending).rejects.toMatchObject({ code: "connect_failed" });
+    expect(calls.end[0]).toMatchObject({ reason: "error", connected: false, trail: expect.stringMatching(/^engine_loaded@/) });
+  });
+
+  it("sends no trail when the session streamed, or when nothing was reported", async () => {
+    const { api, calls } = fakeApi();
+    const pending = connect(api);
+    await vi.waitFor(() => expect(media).toBeDefined());
+    media.opts.onStage?.("first_frame");
+    media.opts.onConnected();
+    const live = await pending;
+
+    await live.end("user");
+
+    expect(calls.end[0]).not.toHaveProperty("trail");
+  });
+
+  it("sends the steps with an unload end too", async () => {
+    const listeners: Record<string, () => void> = {};
+    const pageEvents = { addEventListener: (t: string, fn: () => void) => (listeners[t] = fn), removeEventListener: vi.fn() };
+    const { api, calls } = fakeApi();
+    void connect(api, {}, startResponse(), pageEvents).catch(() => {});
+    await vi.waitFor(() => expect(media).toBeDefined());
+    media.opts.onStage?.("joined");
+
+    listeners.pagehide();
+
+    expect(calls.unload[0]).toMatchObject({ reason: "unload", connected: false, trail: expect.stringMatching(/^joined@/) });
+  });
+});
+
+describe("the failover and end requests", () => {
+  const apiWith = () => {
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({ ok: true, connection: VIDU_CONNECTION, edit: EDIT })));
+    return { fetchFn, api: createLiveApi({ baseUrl: "https://api.test/api/v1", sessionId: "s1", secret: "sec", fetchFn }) };
+  };
+  const bodyOf = (fetchFn: ReturnType<typeof vi.fn>) => JSON.parse((fetchFn.mock.calls[0] as unknown as [string, RequestInit])[1].body as string);
+
+  it("failover carries why it failed and how far it got", async () => {
+    const { api, fetchFn } = apiWith();
+
+    await api.failover("g7", ["primary", "backup"], { error: "Signaling connect failed.", trail: "engine_loaded@0.2 join_retry@1.4" });
+
+    expect(bodyOf(fetchFn)).toEqual({
+      garment_id: "g7",
+      providers: ["primary", "backup"],
+      error: "Signaling connect failed.",
+      trail: "engine_loaded@0.2 join_retry@1.4",
+      secret: "sec",
+    });
+  });
+
+  it("a realtime edit's failover carries the same, cut to the 300 characters the server keeps", async () => {
+    const { api, fetchFn } = apiWith();
+
+    await api.failoverEdit(["primary", "backup"], { error: "x".repeat(500), trail: "joined@0.8" });
+
+    const body = bodyOf(fetchFn);
+    expect(body.error).toHaveLength(300);
+    expect(body.trail).toBe("joined@0.8");
+  });
+
+  it("leaves out an empty report", async () => {
+    const { api, fetchFn } = apiWith();
+
+    await api.failover("g7", ["primary", "backup"], { error: "", trail: "" });
+
+    expect(bodyOf(fetchFn)).toEqual({ garment_id: "g7", providers: ["primary", "backup"], secret: "sec" });
   });
 });

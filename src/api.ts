@@ -20,6 +20,16 @@ export interface EndBody {
   connected: boolean;
   connect_ms?: number;
   error?: string;
+  /** The connect steps of a stream that never ran ("joined@0.8 camera_sent@3.9"). Diagnostics only. */
+  trail?: string;
+}
+
+/** What a failover tells the server about the stream that failed. Both optional, diagnostics only. */
+export interface FailoverReport {
+  /** Why the stream failed, as the device saw it. */
+  error?: string;
+  /** The failed stream's connect steps. */
+  trail?: string;
 }
 
 export interface LiveApi {
@@ -28,17 +38,23 @@ export interface LiveApi {
   switchGarment(garmentId: string): Promise<LiveGarment>;
   /**
    * Switch this session to the other provider after its stream failed to connect. `garmentId`: the garment on screen;
-   * `providers`: the providers this device plays.
+   * `providers`: the providers this device plays; `report`: why and how far the failed stream got.
    */
-  failover(garmentId: string, providers: readonly string[]): Promise<LiveConnection>;
+  failover(garmentId: string, providers: readonly string[], report?: FailoverReport): Promise<LiveConnection>;
   /** A realtime editing session's failover: the server reopens the stream on its latest prompt. */
-  failoverEdit(providers: readonly string[]): Promise<{ connection: LiveConnection; edit: EditInput }>;
+  failoverEdit(providers: readonly string[], report?: FailoverReport): Promise<{ connection: LiveConnection; edit: EditInput }>;
   /** Replace a realtime editing session's prompt. `images`: up to 2 reference ids, named as <Image1>, <Image2>. */
   setPrompt(prompt: string, images?: readonly string[]): Promise<EditInput>;
   end(body: EndBody): Promise<LiveSessionSummary | null>;
   /** Fire-and-forget end for a dying page: a CORS-simple request (no preflight) with the secret in the URL. */
   endOnUnload(body: EndBody): void;
 }
+
+// The server keeps 300 characters of each.
+const reportBody = (report?: FailoverReport) => ({
+  ...(report?.error && { error: report.error.slice(0, 300) }),
+  ...(report?.trail && { trail: report.trail.slice(0, 300) }),
+});
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -80,10 +96,10 @@ export function createLiveApi({
       return { stop, reason, secondsLeft, ticks, session };
     },
     switchGarment: async (garmentId) => (await post<{ garment: LiveGarment }>(`/garments/${encodeURIComponent(garmentId)}`, {})).garment,
-    failover: async (garmentId, providers) =>
-      (await post<{ connection: LiveConnection }>("/failover", { garment_id: garmentId, providers })).connection,
-    failoverEdit: async (providers) => {
-      const { connection, edit } = await post<{ connection: LiveConnection; edit: EditInput }>("/failover", { providers });
+    failover: async (garmentId, providers, report) =>
+      (await post<{ connection: LiveConnection }>("/failover", { garment_id: garmentId, providers, ...reportBody(report) })).connection,
+    failoverEdit: async (providers, report) => {
+      const { connection, edit } = await post<{ connection: LiveConnection; edit: EditInput }>("/failover", { providers, ...reportBody(report) });
       return { connection, edit };
     },
     setPrompt: async (prompt, images) => (await post<{ edit: EditInput }>("/prompt", { prompt, ...(images?.length && { images }) })).edit,

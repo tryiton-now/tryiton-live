@@ -1,3 +1,4 @@
+import { ensureAbortSignalHelpers } from "./abortSignal";
 import { isBusy, isEditInput, onVideoFlowing, type MediaConnector } from "./media";
 import type { IkawnConnection, StreamInput } from "./types";
 
@@ -23,6 +24,7 @@ export interface IkawnSdk {
     sessionProvider: () => Promise<unknown>;
     queue: boolean;
     onError?: (error: { message?: string } | undefined) => void;
+    onStage?: (info: { stage: string }) => void;
   }): {
     connect(
       stream: MediaStream,
@@ -43,6 +45,8 @@ const loads = new Map<string, Promise<IkawnSdk>>();
 export const loadIkawnSdk = (url: string): Promise<IkawnSdk> => {
   let load = loads.get(url);
   if (!load) {
+    // Its player calls AbortSignal.timeout, which older browsers (and old Android WebViews) lack.
+    ensureAbortSignalHelpers();
     load = (import(/* @vite-ignore */ /* webpackIgnore: true */ url) as Promise<IkawnSdk>)
       .then(async (sdk) => {
         await sdk.prepareMirrorRuntime();
@@ -168,8 +172,10 @@ export const createIkawnConnector =
       const sdk = await loadSdk(opts.ikawnSdkUrl || IKAWN_SDK_URL);
       if (closed)
         return;
+      opts.onStage?.("sdk_loaded");
       const mirror = sdk.createMirrorClient({
         appId: APP_ID,
+        onStage: ({ stage }) => opts.onStage?.(stage),
         // The session TryItOn's backend already created. The SDK calls this once per connect.
         sessionProvider: async () => session,
         queue: false,

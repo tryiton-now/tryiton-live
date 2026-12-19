@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createIkawnConnector, dataUriToFile, IKAWN_SDK_URL, type IkawnSdk } from "../src/ikawn";
+import { createIkawnConnector, dataUriToFile, IKAWN_SDK_URL, loadIkawnSdk, type IkawnSdk } from "../src/ikawn";
 import type { MediaConnectOptions } from "../src/media";
 
 // A remote video track that is `muted` until its first frame arrives, like a browser's.
@@ -233,5 +233,35 @@ describe("dataUriToFile", () => {
 
   it("rejects anything else", () => {
     expect(() => dataUriToFile("https://example.test/a.jpg")).toThrow(/could not be read/);
+  });
+});
+
+describe("the iKawn connector's diagnostics", () => {
+  it("reports its own steps and the player's", async () => {
+    const { state, load } = fakeSdk();
+    const steps: string[] = [];
+    open(load, { onStage: (step: string) => steps.push(step) });
+    await vi.waitFor(() => expect(state.connectOpts).toBeDefined());
+
+    state.clientOpts.onStage({ stage: "session_ready" });
+
+    expect(steps).toEqual(["sdk_loaded", "session_ready"]);
+  });
+});
+
+describe("loadIkawnSdk", () => {
+  const PLAYER = "data:text/javascript,export const prepareMirrorRuntime = async () => { globalThis.__timeoutSeen = typeof AbortSignal.timeout; };";
+
+  it("gives an older browser AbortSignal.timeout before the player runs, which calls it", async () => {
+    const original = AbortSignal.timeout;
+    delete (AbortSignal as any).timeout;
+    try {
+      await loadIkawnSdk(PLAYER);
+
+      expect((globalThis as any).__timeoutSeen).toBe("function");
+    } finally {
+      (AbortSignal as any).timeout = original;
+      delete (globalThis as any).__timeoutSeen;
+    }
   });
 });

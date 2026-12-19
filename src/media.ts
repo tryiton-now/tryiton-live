@@ -37,6 +37,8 @@ export interface MediaConnectOptions {
   onFailure(error: Error, info: { busy: boolean }): void;
   /** Diagnostics (connection states, provider errors) when the caller enabled `debug`. */
   log?: (message: string, data?: unknown) => void;
+  /** Each step of the connect as it is reached ("joined", "camera_sent"...). Kept as the session's connect trail. */
+  onStage?: (step: string) => void;
 }
 
 export type MediaConnector = (opts: MediaConnectOptions) => MediaConnection;
