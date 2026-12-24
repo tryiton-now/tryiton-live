@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { connectVidu, isSignalingFailure } from "../src/vidu";
+import { blockMicRequests, connectVidu, isSignalingFailure } from "../src/vidu";
 import { connectProvider } from "../src/providers";
 
 // Fake Alibaba Cloud RTC engine: the test fires its events.
@@ -254,5 +254,41 @@ describe("the connect steps", () => {
     remote.firstFrame();
 
     expect(steps).toEqual(["engine_loaded", "joined", "camera_sent", "render_joined", "camera_published", "video_subscribed", "first_frame"]);
+  });
+});
+
+describe("the microphone", () => {
+  let original: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    original = vi.fn(async () => ({}));
+    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: original } });
+  });
+
+  it("is never requested while joining: the engine's default device call loses `audio`", async () => {
+    const seen: string[] = [];
+    engine.joinChannel = vi.fn(async () => {
+      await navigator.mediaDevices.getUserMedia({ video: { width: 1280 }, audio: true });
+      await navigator.mediaDevices.getUserMedia({ audio: true }).catch((err: Error) => seen.push(err.name));
+    });
+    const { conn } = open();
+    await joined();
+
+    expect(original).toHaveBeenCalledTimes(1);
+    expect(original).toHaveBeenCalledWith({ video: { width: 1280 }, audio: false });
+    expect(seen).toEqual(["NotFoundError"]);
+    // Back to the browser's own function once the join is over.
+    expect(navigator.mediaDevices.getUserMedia).toBe(original);
+    conn.close();
+  });
+
+  it("is requested as the page asks once every guard is released", () => {
+    const releaseA = blockMicRequests();
+    const releaseB = blockMicRequests();
+    releaseA();
+    releaseA();
+    expect(navigator.mediaDevices.getUserMedia).not.toBe(original);
+
+    releaseB();
+    expect(navigator.mediaDevices.getUserMedia).toBe(original);
   });
 });
