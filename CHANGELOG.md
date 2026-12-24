@@ -3,6 +3,14 @@
 All notable changes to `tryiton-live` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Firefox no longer waits out the connect timeout before the session switches to the backup stream. The primary stream's
+  engine asked for a microphone while joining, which made Firefox show a permission prompt and stalled the join until
+  it was answered. The SDK never uses a microphone, so it no longer asks.
+
 ## [0.8.0] - 2026-12-19
 
 ### Added

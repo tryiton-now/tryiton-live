@@ -66,6 +66,46 @@ const remoteTrackOf = async (engine: any, uid: string): Promise<MediaStreamTrack
 // engine.
 const releaseEngine = (engine: any) => Promise.resolve(engine.destroy()).catch(() => {});
 
+// joinChannel opens the engine's own default devices in one getUserMedia({ video, audio }) call and waits for it. We send
+// the page's camera track and never use a microphone, but the call still asks for one: Firefox puts up a mic permission
+// prompt and the join hangs until the user answers (then the stream fails over after the connect timeout). Dropping
+// `audio` from that call keeps the prompt away on every browser.
+let micGuardCount = 0;
+let nativeGetUserMedia: MediaDevices["getUserMedia"] | null = null;
+
+/** Make getUserMedia ignore `audio` until the returned function is called (safe to call twice). */
+export const blockMicRequests = (): (() => void) => {
+  const devices = typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
+  if (!devices?.getUserMedia)
+    return () => {};
+
+  if (micGuardCount++ === 0) {
+    const native = devices.getUserMedia;
+    nativeGetUserMedia = native;
+    devices.getUserMedia = (constraints?: MediaStreamConstraints) => {
+      if (!constraints)
+        return native.call(devices, constraints as unknown as MediaStreamConstraints);
+      // A request for the mic alone has nothing left to ask for: refuse it the way a missing mic does.
+      if (!constraints.video)
+        return Promise.reject(new DOMException("No microphone is used here.", "NotFoundError"));
+
+      return native.call(devices, { ...constraints, audio: false });
+    };
+  }
+
+  let released = false;
+
+  return () => {
+    if (released)
+      return;
+    released = true;
+    if (--micGuardCount === 0 && nativeGetUserMedia) {
+      devices.getUserMedia = nativeGetUserMedia;
+      nativeGetUserMedia = null;
+    }
+  };
+};
+
 /**
  * Vidu connector. The garment was set when TryItOn's backend opened the stream, and the backend shows switches too,
  * so `send` does nothing here.
@@ -77,6 +117,7 @@ export const connectVidu: MediaConnector = (opts) => {
   let attached = false;
   let reported = false;
   let cancelFlowWait = () => {};
+  let releaseMicGuard = () => {};
 
   // A clone: leaving the channel may stop the track the SDK holds, and the page's own preview keeps its camera.
   const sentTrack = opts.camera.getVideoTracks?.()[0]?.clone() || null;
@@ -100,6 +141,7 @@ export const connectVidu: MediaConnector = (opts) => {
   const teardown = () => {
     clearTimeout(noVideoTimer);
     cancelFlowWait();
+    releaseMicGuard();
     if (engine) {
       unbind(engine);
       void releaseEngine(engine);
@@ -174,7 +216,12 @@ export const connectVidu: MediaConnector = (opts) => {
     engine.setDefaultSubscribeAllRemoteAudioStreams(false);
     engine.setDefaultSubscribeAllRemoteVideoStreams(true);
     await engine.setCameraCapturerConfiguration({ width: 1280, height: 720, frameRate: 24 });
-    await engine.joinChannel(channel.rtc.token, channel.rtc.userId);
+    releaseMicGuard = blockMicRequests();
+    try {
+      await engine.joinChannel(channel.rtc.token, channel.rtc.userId);
+    } finally {
+      releaseMicGuard();
+    }
   };
 
   (async () => {
