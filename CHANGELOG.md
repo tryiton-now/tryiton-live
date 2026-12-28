@@ -10,6 +10,8 @@ All notable changes to `tryiton-live` are documented here. The format follows
 - Firefox no longer waits out the connect timeout before the session switches to the backup stream. The primary stream's
   engine asked for a microphone while joining, which made Firefox show a permission prompt and stalled the join until
   it was answered. The SDK never uses a microphone, so it no longer asks.
+- A vertical camera you open yourself and pass as `camera` keeps its full picture. The primary stream's engine used to cut
+  it down to a square, which could cut off the top of the head.
 
 ## [0.8.0] - 2026-12-19
 
