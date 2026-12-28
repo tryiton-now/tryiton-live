@@ -107,6 +107,19 @@ export const blockMicRequests = (): (() => void) => {
 };
 
 /**
+ * Keep the picture size the page opened its camera with. The engine re-applies its own capture size (1280x720) to the
+ * track it is given, which cuts a vertical camera down to a square. Only its frame rate passes. The size isn't read from
+ * the track: browsers may swap width and height for a phone held upright, so asking for the measured size could crop there.
+ */
+const keepCameraSize = (sent: MediaStreamTrack, camera: MediaStreamTrack) => {
+  if (!sent.applyConstraints)
+    return;
+  const apply = sent.applyConstraints.bind(sent);
+  const own = camera.getConstraints?.() ?? {};
+  sent.applyConstraints = (asked) => apply({ ...own, ...(asked?.frameRate != null && { frameRate: asked.frameRate }) });
+};
+
+/**
  * Vidu connector. The garment was set when TryItOn's backend opened the stream, and the backend shows switches too,
  * so `send` does nothing here.
  */
@@ -120,7 +133,10 @@ export const connectVidu: MediaConnector = (opts) => {
   let releaseMicGuard = () => {};
 
   // A clone: leaving the channel may stop the track the SDK holds, and the page's own preview keeps its camera.
-  const sentTrack = opts.camera.getVideoTracks?.()[0]?.clone() || null;
+  const cameraTrack = opts.camera.getVideoTracks?.()[0];
+  const sentTrack = cameraTrack?.clone() || null;
+  if (cameraTrack && sentTrack)
+    keepCameraSize(sentTrack, cameraTrack);
 
   const bind = (e: any) => {
     e.on("videoSubscribeStateChanged", onSubscribe);

@@ -97,6 +97,22 @@ describe("connectVidu", () => {
     expect(engine.publishLocalVideoStream).toHaveBeenCalledWith(true);
   });
 
+  it("keeps the size the page opened its camera with: the engine may only change the frame rate", async () => {
+    const own = { width: { ideal: 720 }, height: { ideal: 1280 } };
+    const apply = vi.fn(async () => {});
+    const clone = { stop: vi.fn(), applyConstraints: apply };
+    const vertical = { getVideoTracks: () => [{ clone: () => clone, getConstraints: () => own }] };
+    open({ camera: vertical });
+    await joined();
+
+    // What the engine does to the track it is handed.
+    const handed = engine.switchCamera.mock.calls[0][1];
+    await handed.applyConstraints({ width: 1280, height: 720, frameRate: 24 });
+
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(apply).toHaveBeenCalledWith({ ...own, frameRate: 24 });
+  });
+
   it("reports connected (billing starts) only on the render user's first edited frame", async () => {
     const { calls } = open();
     await joined();

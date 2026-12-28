@@ -107,6 +107,9 @@ the count. The camera stays open between sessions. A failed first connect still 
   heartbeat for you. A stream that fails to connect gets its credit back, up to 5 a day.
   [Billing rules](https://docs.tryiton.now/docs/concepts/live-tryon-billing). Bigger credit packs cost less per
   credit: see the [volume rates](https://docs.tryiton.now/docs/concepts/credits-and-pricing#volume-rates).
+- **Vertical cameras.** On a mirror or kiosk with an upright camera, open the camera yourself and pass it as `camera`:
+  `navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 720 }, height: { ideal: 1280 } } })`. `openCamera()`
+  asks for a wide picture, which the browser cuts out of an upright one. Phones need nothing special.
 - **Connect faster.** The primary stream gives up if no camera video reaches it within about 15 seconds of your server
   starting the session. Open the camera before your server starts the session (as above). Call `preloadLive()` when
   the page loads to download the players early. It creates no session and bills nothing. `connectLiveTryOn` also
